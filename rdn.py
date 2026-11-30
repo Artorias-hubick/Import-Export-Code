@@ -121,14 +121,29 @@ def opcom_hourly(start: dt.date, end: dt.date) -> dict[dt.date, list[float]]:
 
 
 # ---------------------------------------------------------------- UA (OREE)
+OREE_JSON_ATTEMPTS = 6
+OREE_RETRY_PAUSE_SECONDS = 10
+
+
+def oree_month_content(y: int, m: int) -> str:
+    # ОРЕЕ інколи відповідає 200 зі звичайною HTML-сторінкою замість JSON — тоді просто повторюємо запит
+    for attempt in range(1, OREE_JSON_ATTEMPTS + 1):
+        r = _get("https://www.oree.com.ua/index.php/pricectr/data_view", method="POST",
+                 data={"date": f"{m:02d}.{y}", "market": "DAM", "zone": "IPS"})
+        try:
+            return json.loads(r.text)["content"]
+        except (ValueError, KeyError):
+            if attempt == OREE_JSON_ATTEMPTS:
+                raise RuntimeError(f"ОРЕЕ {m:02d}.{y}: {OREE_JSON_ATTEMPTS} разів відповідь не JSON")
+            time.sleep(OREE_RETRY_PAUSE_SECONDS)
+
+
 def oree_hourly(start: dt.date, end: dt.date) -> dict[dt.date, list[float]]:
     out = {}
     months = sorted({(d.year, d.month) for d in (start + dt.timedelta(days=i)
                                                  for i in range((end - start).days + 1))})
     for y, m in months:
-        r = _get("https://www.oree.com.ua/index.php/pricectr/data_view", method="POST",
-                 data={"date": f"{m:02d}.{y}", "market": "DAM", "zone": "IPS"})
-        content = json.loads(r.text)["content"]
+        content = oree_month_content(y, m)
         for row in re.findall(r"<tr[^>]*>(.*?)</tr>", content, re.S):
             cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
                      for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
