@@ -1,8 +1,12 @@
-"""Звіт у Telegram про ціни РДН і перетини на D+1, з кнопкою на сайт.
+"""Звіт у Telegram про ціни РДН і перетини: коротке повідомлення + детальний PDF.
 
-  python tg_report.py              # надіслати звіт на завтра
-  python tg_report.py 2026-11-26   # на конкретну дату
-  python tg_report.py --dry-run    # лише показати текст
+  python tg_report.py                       # добовий звіт на завтра (текст + PDF)
+  python tg_report.py 2026-11-26            # добовий звіт на конкретну дату
+  python tg_report.py --period month        # PDF за поточний місяць (до останньої дати з даними)
+  python tg_report.py --period month 2026-11
+  python tg_report.py --period year 2025
+  python tg_report.py --dry-run [...]       # не надсилати: показати текст і зберегти PDF у reports/
+Автоматично (run_all.py): щодня — звіт на завтра; 1-го числа — за минулий місяць; 1 січня — за минулий рік.
 
 Налаштування (необов'язково, у .env поруч або в KT_bot/.env):
   TELEGRAM_TOKEN      токен бота (той самий, що в KT_bot)
@@ -12,23 +16,23 @@
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
 import os
 import sys
-from statistics import mean
 
 import requests
 
+import report_data as rd
 import site_data
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CHAT_ID = "-1004400604747"
 DEFAULT_THREAD_ID = "2159"
 DEFAULT_SITE_URL = "https://artorias-hubick.github.io/Import-Export-Code/"
-PEAK_HOURS = range(8, 20)  # години 9–20 CET
-NAMES = {"UA": "🇺🇦 UA", "SK": "🇸🇰 SK", "PL": "🇵🇱 PL", "HU": "🇭🇺 HU", "RO": "🇷🇴 RO", "MD": "🇲🇩 MD"}
-NEIGHBOURS = ["SK", "PL", "HU", "RO", "MD"]
+TG_TIMEOUT = 60
+PERIOD_MARK = os.path.join(HERE, "period_reports_sent.json")
 
 
 def load_env() -> dict:
@@ -44,133 +48,115 @@ def load_env() -> dict:
     return env
 
 
-class Prices:
-    """Погодинні ціни в EUR (UA переводиться за курсом)."""
+# ---------- коротке повідомлення
 
-    def __init__(self, data: dict):
-        self.data = data
-        self.fx_dates = sorted(data["fx"])
-
-    def fx(self, day: str) -> float:
-        past = [d for d in self.fx_dates if d <= day]
-        return self.data["fx"][past[-1] if past else self.fx_dates[0]]
-
-    def hours(self, zone: str, day: str) -> list:
-        row = self.data["rdn"][zone].get(day)
-        if not row:
-            return [None] * 24
-        k = self.fx(day) if zone == "UA" else 1.0
-        return [None if v is None else v / k for v in row]
-
-    def cross(self, key: str, day: str) -> list:
-        return self.data["cross"][key].get(day) or [None] * 24
-
-    def avg(self, zone: str, day: str, hours=range(24)):
-        vals = [v for h, v in enumerate(self.hours(zone, day)) if v is not None and h in hours]
-        return mean(vals) if vals else None
+def _delta(p) -> str:
+    return "—" if p is None else f"{'▲' if p > 0 else '▼' if p < 0 else ''}{abs(p):.0f}%"
 
 
-def pct(a, b):
-    return None if a is None or not b else (a - b) / abs(b) * 100
-
-
-def arrow(p) -> str:
-    if p is None:
-        return "—"
-    return f"{'🔺+' if p > 0 else '🔻' if p < 0 else '▫️'}{fmt(p)}%"
-
-
-def fmt(v, digits=1) -> str:
-    return "—" if v is None else f"{v:,.{digits}f}".replace(",", " ").replace(".", ",")
-
-
-def build(day: dt.date, data: dict) -> str:
-    p = Prices(data)
-    d, prev = day.isoformat(), (day - dt.timedelta(days=1)).isoformat()
-    week = [(day - dt.timedelta(days=i)).isoformat() for i in range(1, 8)]
-    lines = [f"📊 <b>Ціни РДН і перетини на {day:%d.%m.%Y}</b>", "<i>EUR/МВт·год, base / peak (9–20 CET)</i>", ""]
-
-    # 1. Ціни РДН і динаміка
-    lines.append("<b>РДН</b>  ціна · до вчора · до сер. 7 дн")
-    for z in ["UA"] + NEIGHBOURS:
-        base, peak = p.avg(z, d), p.avg(z, d, PEAK_HOURS)
-        wk = [x for x in (p.avg(z, w) for w in week) if x is not None]
-        extra = ""
-        if z == "UA" and base is not None:
-            extra = f" ({fmt(base * p.fx(d), 0)} грн)"
-        lines.append(f"{NAMES[z]}: <b>{fmt(base)}</b> / {fmt(peak)}{extra} · {arrow(pct(base, p.avg(z, prev)))}"
-                     f" · {arrow(pct(base, mean(wk) if wk else None))}")
-
-    # 2. Спред і арбітраж з урахуванням перетину
-    ua = p.hours("UA", d)
-    lines += ["", "<b>Спред сусід − UA і вигідні години</b> (маржа після оплати перетину)"]
-    for z in NEIGHBOURS:
-        x = p.hours(z, d)
-        spread = [b - a for a, b in zip(ua, x) if a is not None and b is not None]
-        exp = _margins(x, ua, p.cross(f"UA-{z}", d))
-        imp = _margins(ua, x, p.cross(f"{z}-UA", d))
-        lines.append(f"{NAMES[z]}: спред {fmt(mean(spread) if spread else None)} · "
-                     f"експорт {len(exp)} год ({fmt(mean(exp) if exp else None)}) · "
-                     f"імпорт {len(imp)} год ({fmt(mean(imp) if imp else None)})")
-
-    # 3. Перетини
-    lines += ["", "<b>Перетини</b>  сер. ціна · годин з потужністю"]
-    for z in NEIGHBOURS:
-        parts = []
-        for key in (f"UA-{z}", f"{z}-UA"):
-            vals = [v for v in p.cross(key, d) if v is not None]
-            parts.append(f"{key.replace('-', '→')} {fmt(mean(vals) if vals else None, 2)} · {len(vals)}/24")
-        lines.append("  ".join(parts))
-
-    # 4. Місяць: середнє з початку місяця проти того ж періоду минулого місяця
-    mtd = [(day.replace(day=1) + dt.timedelta(days=i)).isoformat() for i in range(day.day)]
-    last_m_end = day.replace(day=1) - dt.timedelta(days=1)
-    prev_m = [(last_m_end.replace(day=1) + dt.timedelta(days=i)).isoformat() for i in range(min(day.day, last_m_end.day))]
-    ua_m = [v for v in (p.avg("UA", x) for x in mtd) if v is not None]
-    ua_pm = [v for v in (p.avg("UA", x) for x in prev_m) if v is not None]
-    if ua_m:
-        lines += ["", f"<b>UA з початку місяця:</b> {fmt(mean(ua_m))} · до того ж періоду минулого місяця "
-                      f"{arrow(pct(mean(ua_m), mean(ua_pm) if ua_pm else None))}"]
-    lines.append(f"\n<i>Курс EUR {fmt(p.fx(d), 2)} грн</i>")
+def build_text(rep: dict, mtd: dict | None = None) -> str:
+    """Стисле повідомлення: таблиця цін, висновок щодо експорту/імпорту, місяць до дати."""
+    per, zones, prev = rep["period"], rep["zones"], rep["prev"]
+    rows = [f"{'':3}{'Base':>7}{'Peak':>7}{'д/д' if per.kind == 'day' else 'Δ':>7}"]
+    for z in rd.ZONES:
+        s = zones[z]
+        rows.append(f"{z:3}{rd.fmt(s['base']):>7}{rd.fmt(s['peak']):>7}{_delta(rd.pct(s['base'], prev[z]['base'])):>7}")
+    ua = zones["UA"]["base"]
+    lines = [f"📊 <b>РДН · {per.title}</b>", "<i>EUR/МВт·год · peak — години 9–20 CET</i>",
+             "<pre>" + "\n".join(rows) + "</pre>"]
+    if ua is not None and rep["fx"]:
+        lines.append(f"🇺🇦 UA: <b>{rd.fmt(ua * rep['fx'], 0)} грн</b> · курс EUR {rd.fmt(rep['fx'], 2)}")
+    lines += ["", f"↗️ <b>Експорт UA → ЄС</b>: {rd.direction_summary(rep['arb'], 'exp')}",
+              f"↙️ <b>Імпорт → UA</b>: {rd.direction_summary(rep['arb'], 'imp')}"]
+    if mtd:
+        m, pm = mtd["zones"]["UA"]["base"], mtd["prev"]["UA"]["base"]
+        lines.append(f"📅 UA з початку місяця: <b>{rd.fmt(m)} €</b> ({_delta(rd.pct(m, pm))} до того ж періоду мин. місяця)")
+    lines.append("\n📎 Детальний звіт — у PDF нижче.")
     return "\n".join(lines)
 
 
-def _margins(sell, buy, cross) -> list:
-    """Маржа за години, коли продаж дорожчий за купівлю + перетин (лише години з потужністю)."""
-    out = []
-    for s, b, c in zip(sell, buy, cross):
-        if s is not None and b is not None and c is not None and s - b - c > 0:
-            out.append(s - b - c)
-    return out
+# ---------- надсилання
 
-
-def send(day: dt.date | None = None, dry_run: bool = False) -> str:
-    day = day or dt.date.today() + dt.timedelta(days=1)
-    text = build(day, site_data.load(until=day))
-    if dry_run:
-        return text
-    env = load_env()
+def _tg(env: dict, method: str, data: dict, files: dict | None = None) -> None:
     token = env.get("TELEGRAM_TOKEN")
     if not token:
         raise RuntimeError("Немає TELEGRAM_TOKEN у .env")
-    markup = {"inline_keyboard": [[{"text": "📈 Відкрити сайт з графіками", "url": env.get("SITE_URL", DEFAULT_SITE_URL)}]]}
-    resp = requests.post(f"https://api.telegram.org/bot{token}/sendMessage", timeout=30, data={
-        "chat_id": env.get("REPORT_CHAT_ID", DEFAULT_CHAT_ID),
-        "message_thread_id": env.get("REPORT_THREAD_ID", DEFAULT_THREAD_ID),
-        "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true",
-        "reply_markup": json.dumps(markup),
-    })
+    payload = {"chat_id": env.get("REPORT_CHAT_ID", DEFAULT_CHAT_ID),
+               "message_thread_id": env.get("REPORT_THREAD_ID", DEFAULT_THREAD_ID), **data}
+    resp = requests.post(f"https://api.telegram.org/bot{token}/{method}", timeout=TG_TIMEOUT, data=payload, files=files)
     if not resp.ok:
         raise RuntimeError(f"Telegram {resp.status_code}: {resp.text[:300]}")
-    print(f"Звіт за {day} надіслано в Telegram")
+
+
+def make(kind: str, ref: str | None, data: dict | None = None) -> tuple[str, str, "rd.Period"]:
+    """Повертає (текст повідомлення, шлях до PDF, період)."""
+    import report_pdf
+    until = dt.date.fromisoformat(ref) if kind == "day" and ref else None
+    data = data or site_data.load(until=until)
+    p = rd.Prices(data)
+    last = max(set().union(*(data["rdn"][z] for z in rd.ZONES)))
+    if kind == "day" and not ref:  # «остання доба» — та, на яку вже є ціни всіх країн
+        last = p.last_full_day() or last
+    period = rd.make_period(kind, ref, last)
+    rep = rd.build_report(p, period)
+    mtd = None
+    if kind == "day":
+        mtd = rd.build_report(p, rd.make_period("month", f"{period.start:%Y-%m}", period.start.isoformat()))
+    return build_text(rep, mtd), report_pdf.render(p, rep), period
+
+
+def send(day: dt.date | None = None, dry_run: bool = False, kind: str = "day", ref: str | None = None,
+         thread_id: str | None = None) -> str:
+    if kind == "day":
+        ref = (day or dt.date.today() + dt.timedelta(days=1)).isoformat() if not ref else ref
+    text, pdf, period = make(kind, ref)
+    if dry_run:
+        print(f"PDF: {pdf}")
+        return text
+    env = load_env()
+    if thread_id:
+        env["REPORT_THREAD_ID"] = str(thread_id)
+    markup = {"inline_keyboard": [[{"text": "📈 Відкрити сайт з графіками", "url": env.get("SITE_URL", DEFAULT_SITE_URL)}]]}
+    _tg(env, "sendMessage", {"text": text, "parse_mode": "HTML", "disable_web_page_preview": "true",
+                             "reply_markup": json.dumps(markup)})
+    caption = f"📎 Детальний звіт РДН і перетини: {period.title}"
+    with open(pdf, "rb") as f:
+        _tg(env, "sendDocument", {"caption": caption, "reply_markup": json.dumps(markup)},
+            files={"document": (os.path.basename(pdf), f, "application/pdf")})
+    print(f"Звіт ({kind} {ref or ''}) надіслано в Telegram")
     return text
 
 
+def send_due_period_reports(today: dt.date | None = None) -> list[str]:
+    """1-го числа — звіт за попередній місяць, 1 січня — ще й за попередній рік. Кожен лише раз
+    (позначки в period_reports_sent.json), тож повторні запуски run_all у той самий день не дублюють."""
+    today = today or dt.date.today()
+    if today.day != 1:
+        return []
+    prev = today - dt.timedelta(days=1)
+    due = [("month", f"{prev:%Y-%m}")] + ([("year", str(prev.year))] if today.month == 1 else [])
+    sent = json.load(open(PERIOD_MARK, encoding="utf-8")) if os.path.exists(PERIOD_MARK) else []
+    done = []
+    for kind, ref in due:
+        key = f"{kind}:{ref}"
+        if key in sent:
+            continue
+        send(kind=kind, ref=ref)
+        sent.append(key)
+        done.append(key)
+        with open(PERIOD_MARK, "w", encoding="utf-8") as f:
+            json.dump(sent[-50:], f)
+    return done
+
+
 def main(argv=None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    dates = [dt.date.fromisoformat(a) for a in argv if not a.startswith("--")]
-    text = send(dates[0] if dates else None, dry_run="--dry-run" in argv)
-    if "--dry-run" in argv:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("ref", nargs="?", help="дата YYYY-MM-DD, місяць YYYY-MM або рік YYYY")
+    ap.add_argument("--period", choices=("day", "month", "year"), default="day")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    text = send(dry_run=a.dry_run, kind=a.period, ref=a.ref)
+    if a.dry_run:
         sys.stdout.reconfigure(encoding="utf-8")
         print(text)
     return 0

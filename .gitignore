@@ -12,3 +12,5 @@ eap_capture.json
 eap_debug.png
 *log.txt
 report_sent.txt
+reports/
+period_reports_sent.json

@@ -77,17 +77,18 @@ def attempt(first: bool, tomorrow: dt.date, missing_before: list[str]) -> list[s
 
 
 def publish(day: dt.date) -> None:
-    """Сайт + звіт. Звіт — один раз на дату (повторний запуск у той самий день його не дублює)."""
+    """Сайт + звіт (текст і PDF). Звіт — один раз на дату (повторний запуск у той самий день його не дублює)."""
     import build_site
     import tg_report
     _step("сайт", build_site.main)
     sent = open(REPORT_MARK, encoding="utf-8").read().strip() if os.path.exists(REPORT_MARK) else ""
     if sent == day.isoformat():
         print(f"Звіт за {day} уже надіслано.")
-        return
-    if _step("звіт", lambda: tg_report.send(day)):
+    elif _step("звіт", lambda: tg_report.send(day)):
         with open(REPORT_MARK, "w", encoding="utf-8") as f:
             f.write(day.isoformat())
+    # 1-го числа — PDF за минулий місяць, 1 січня — ще й за рік (кожен лише раз)
+    _step("звіти за місяць / рік", tg_report.send_due_period_reports)
 
 
 STEPS = ("jao", "rdn", "eap", "finish")
