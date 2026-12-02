@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..24,400,0,0&display=block">
-<link rel="stylesheet" href="styles.css?v=4">
+<link rel="stylesheet" href="styles.css?v=5">
 <script>
   // тема до першого малювання, щоб не блимало
   try { const t = localStorage.getItem("hub-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -26,9 +26,15 @@
   </div>
   <div class="spacer"></div>
   <span class="fresh" id="fresh"><span class="dot"></span><span id="freshText">—</span></span>
-  <a class="btn btn-filled" id="refresh" target="_blank" rel="noopener"
-     title="Запускає завантаження всіх цін РДН і перетинів на сервері (потрібен доступ до GitHub-репозиторію)">
-    <span class="ms">refresh</span><span class="label">Оновити дані</span></a>
+  <div class="refresh-wrap">
+    <button class="btn btn-filled" id="refresh" type="button"
+       title="Запускає завантаження всіх цін РДН і перетинів на сервері">
+      <span class="ms">refresh</span><span class="label">Оновити дані</span></button>
+    <div class="upd" id="upd" hidden role="status" aria-live="polite">
+      <div class="upd-track" role="progressbar" aria-label="Завантаження даних" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="upd-bar" id="updBar"></div></div>
+      <div class="upd-row"><span id="updText"></span><b id="updPct">0%</b></div>
+    </div>
+  </div>
   <button class="icon-btn" id="theme" aria-label="Перемкнути тему"><span class="ms" id="themeIcon">dark_mode</span></button>
 </header>
 
@@ -163,11 +169,21 @@
   </main>
 </div>
 
+<dialog class="token-dlg" id="tokenDlg">
+  <form method="dialog">
+    <h3>Доступ до запуску оновлення</h3>
+    <p>Один раз на цьому браузері вставте GitHub-токен (fine-grained): репозиторій <b>kt_bot</b>, дозвіл <b>Actions: Read and write</b>.
+      Токен зберігається лише в цьому браузері. <a id="tokenHelp" target="_blank" rel="noopener">Створити токен</a></p>
+    <input type="password" id="tokenInput" autocomplete="off" spellcheck="false" placeholder="github_pat_…" aria-label="GitHub-токен">
+    <div class="dlg-actions"><button class="btn" value="cancel">Скасувати</button><button class="btn btn-filled" value="ok">Зберегти й запустити</button></div>
+  </form>
+</dialog>
 <div class="snackbar" id="snack" role="status" aria-live="polite"></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
 <script>document.write('<script src="data.js?v=' + Date.now() + '"><\/script>');</script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 <script src="calc.js?v=4"></script>
+<script src="update.js?v=1"></script>
 </body>
 </html>

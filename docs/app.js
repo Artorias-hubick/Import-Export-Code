@@ -4,10 +4,6 @@
   const D = window.DATA;
   if (!D) { document.querySelector("main").innerHTML = '<p class="empty">Немає data.js</p>'; return; }
 
-  const CONFIG = {
-    // GitHub Actions на сервері з ботами (self-hosted runner): Run workflow → завантаження всіх цін
-    updateUrl: "https://github.com/Artorias-hubick/kt_bot/actions/workflows/update-prices.yml",
-  };
   const ZONES = [
     { id: "UA", name: "Україна", c: "--s1" }, { id: "SK", name: "Словаччина", c: "--s2" },
     { id: "PL", name: "Польща", c: "--s3" }, { id: "HU", name: "Угорщина", c: "--s4" },
@@ -199,11 +195,7 @@
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { syncThemeIcon(); render(); });
 
-  // ---------- кнопка «Оновити дані»
-  const snack = msg => { const s = $("snack"); s.textContent = msg; s.classList.add("show"); clearTimeout(snack.t); snack.t = setTimeout(() => s.classList.remove("show"), 7000); };
-  $("refresh").href = CONFIG.updateUrl;
-  $("refresh").addEventListener("click", () =>
-    snack("Відкрито GitHub Actions: натисніть «Run workflow». Нові дані з'являться на сайті через 5–15 хв після завершення."));
+  // кнопка «Оновити дані» — у update.js (запуск workflow через GitHub API + прогрес)
 
   // ---------- блоки
   const dayAvg = (z, d, sel = () => true) => mean(HOURS.filter(sel).map(h => price(z, d, h)).filter(v => v != null));

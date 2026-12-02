@@ -160,3 +160,24 @@ tr.total td { font-weight: 600; background: var(--container); }
   max-width: min(560px, calc(100vw - 32px)); box-shadow: 0 4px 12px rgba(0, 0, 0, .3); }
 .snackbar.show { transform: translate(-50%, 0); visibility: visible; }
 .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+
+/* ----- «Оновити дані»: прогрес під кнопкою ----- */
+.refresh-wrap { position: relative; display: flex; flex-direction: column; align-items: stretch; }
+.btn:disabled { opacity: .7; cursor: progress; }
+.btn.busy .ms { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.upd { position: absolute; top: calc(100% + 6px); right: 0; min-width: 100%; width: max-content; max-width: 260px;
+  padding: 6px 10px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); font-size: 12px; color: var(--text-2); }
+.upd[hidden] { display: none; }
+.upd-track { height: 4px; border-radius: 2px; background: var(--container-high); overflow: hidden; }
+.upd-bar { height: 100%; width: 0; background: var(--primary); transition: width .6s ease; }
+.upd-row { display: flex; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.upd.ok .upd-bar { background: var(--up); } .upd.ok .upd-row { color: var(--up); font-weight: 500; }
+.upd.err .upd-bar { background: var(--down); } .upd.err .upd-row { color: var(--down); }
+.token-dlg { max-width: 440px; border: 0; border-radius: 20px; padding: 20px 22px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.token-dlg::backdrop { background: rgba(0, 0, 0, .4); }
+.token-dlg h3 { margin: 0 0 8px; font-size: 18px; } .token-dlg p { font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.token-dlg a { color: var(--primary); }
+.token-dlg input { width: 100%; box-sizing: border-box; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--outline); background: var(--bg); color: var(--text); }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.dlg-actions .btn:not(.btn-filled) { background: transparent; color: var(--primary); }

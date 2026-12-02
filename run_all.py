@@ -90,12 +90,46 @@ def publish(day: dt.date) -> None:
             f.write(day.isoformat())
 
 
+STEPS = ("jao", "rdn", "eap", "finish")
+
+
+def run_step(step: str, tomorrow: dt.date) -> int:
+    """Те саме, що --once, але по етапах: workflow запускає їх окремими кроками,
+    і сайт рахує відсоток виконання за завершеними кроками."""
+    print(f"===== {dt.datetime.now(KYIV):%Y-%m-%d %H:%M} (Київ) · етап {step} =====", flush=True)
+    if step == "jao":
+        args = update_crossings.argparse.Namespace(
+            corridors=",".join(update_crossings.SHEETS), date_from=None, date_to=None, overwrite=False)
+        _step("JAO", lambda: update_crossings.run_gsheet("1h3-Q_c4cIHo4waNnQulKN9Vm8K_4rbbURjZ5b-2UJL8", args))
+    elif step == "rdn":
+        _step("РДН", lambda: update_rdn.run([]))
+    elif step == "eap":
+        _step("eap-office", lambda: update_eap(True, tomorrow, have_tomorrow=False))
+    else:
+        try:
+            missing = missing_in_sheet(tomorrow)
+        except Exception:
+            traceback.print_exc()
+            missing = ["перевірка таблиці"]
+        if not missing:
+            print(f"Усі перетини й ціни РДН на {tomorrow} записані.", flush=True)
+            publish(tomorrow)
+            return 0
+        print(f"Ще чекаємо на: {', '.join(missing)} — оновлюю сайт тим, що є.", flush=True)
+        _step("сайт", lambda: __import__("build_site").main())
+        return 1
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--publish", action="store_true")
+    ap.add_argument("--step", choices=STEPS, help="один етап --once (для кроків workflow і прогресу на сайті)")
     a = ap.parse_args(argv)
     tomorrow = dt.date.today() + dt.timedelta(days=1)
+    if a.step:
+        return run_step(a.step, tomorrow)
     if a.publish:
         publish(tomorrow)
         return 0
