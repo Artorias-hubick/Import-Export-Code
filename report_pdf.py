@@ -127,7 +127,7 @@ def _when(x, kind: str) -> str:
 
 def _kpi(rep: dict) -> list:
     kind, zones, prev = rep["period"].kind, rep["zones"], rep["prev"]
-    vs = {"day": "до попер. доби", "month": "до мин. місяця", "year": "до мин. року"}[kind]
+    vs = {"day": "до попер. доби", "month": "до мин. місяця", "year": "до мин. року", "range": "до попер. періоду"}[kind]
     head = ["Країна", "Base", "Peak", "Off-peak", "Мінімум", "Максимум", f"Δ {vs}"] + ([] if kind == "day" else ["Волат."])
     rows = [head]
     for z in rd.ZONES:
@@ -203,7 +203,7 @@ def _detail(p: rd.Prices, rep: dict) -> tuple[str, Table]:
         w = CONTENT_W / (len(cols) + .6)
         return "Погодинні ціни та спред до України, €/МВт·год (години CET)", \
             _table(rows, [w * .6] + [w] * len(cols), colored_cols=range(7, 12))
-    if per.kind == "month":
+    if per.kind == "month" or (per.kind == "range" and len(per.days) <= 62):
         rows = [["Доба"] + rd.ZONES + ["Курс"]]
         for d in rep["days"]:
             rows.append([f"{d[8:]}.{d[5:7]}"] + [rd.fmt(rd.avg(p.hours(z, d))) for z in rd.ZONES]
@@ -211,17 +211,18 @@ def _detail(p: rd.Prices, rep: dict) -> tuple[str, Table]:
         w = CONTENT_W / 8
         return "Base-ціни за кожну добу, €/МВт·год", _table(rows, [w] * 8)
     rows = [["Місяць"] + [f"{z} base / peak" for z in rd.ZONES]]
-    for m in range(1, 13):
-        start = dt.date(per.start.year, m, 1)
-        if start > per.end:
-            break
-        end = min(dt.date(per.start.year, m, calendar.monthrange(per.start.year, m)[1]), per.end)
+    y, m = per.start.year, per.start.month
+    while dt.date(y, m, 1) <= per.end:
+        start = max(dt.date(y, m, 1), per.start)
+        end = min(dt.date(y, m, calendar.monthrange(y, m)[1]), per.end)
         days = rd.Period("month", start, end).days
         cells = []
         for z in rd.ZONES:
             s = rd.zone_stats(p, z, days)
             cells.append(f"{rd.fmt(s['base'])} / {rd.fmt(s['peak'])}")
-        rows.append([rd.MONTHS[m - 1]] + cells)
+        label = rd.MONTHS[m - 1] if per.kind == "year" else f"{rd.MONTHS[m - 1][:3]} {y}"
+        rows.append([label] + cells)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
     w = CONTENT_W / 6.7
     return "Середні ціни по місяцях (base / peak), €/МВт·год", _table(rows, [w * .7] + [w] * 6)
 
@@ -258,7 +259,7 @@ def _charts(p: rd.Prices, rep: dict) -> list:
 
 def _page(rep: dict):
     per = rep["period"]
-    kind_name = {"day": "Добовий звіт", "month": "Місячний звіт", "year": "Річний звіт"}[per.kind]
+    kind_name = {"day": "Добовий звіт", "month": "Місячний звіт", "year": "Річний звіт", "range": "Звіт за період"}[per.kind]
 
     def draw(canvas, doc):
         canvas.saveState()

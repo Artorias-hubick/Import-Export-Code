@@ -5,6 +5,7 @@
   python tg_report.py --period month        # PDF за поточний місяць (до останньої дати з даними)
   python tg_report.py --period month 2026-11
   python tg_report.py --period year 2025
+  python tg_report.py --period range 2026-11-01..2026-11-15
   python tg_report.py --dry-run [...]       # не надсилати: показати текст і зберегти PDF у reports/
 Автоматично (run_all.py): щодня — звіт на завтра; 1-го числа — за минулий місяць; 1 січня — за минулий рік.
 
@@ -151,8 +152,8 @@ def send_due_period_reports(today: dt.date | None = None) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("ref", nargs="?", help="дата YYYY-MM-DD, місяць YYYY-MM або рік YYYY")
-    ap.add_argument("--period", choices=("day", "month", "year"), default="day")
+    ap.add_argument("ref", nargs="?", help="дата YYYY-MM-DD, місяць YYYY-MM, рік YYYY або діапазон YYYY-MM-DD..YYYY-MM-DD")
+    ap.add_argument("--period", choices=("day", "month", "year", "range"), default="day")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     text = send(dry_run=a.dry_run, kind=a.period, ref=a.ref)

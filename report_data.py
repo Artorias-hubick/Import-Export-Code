@@ -70,7 +70,7 @@ class Prices:
 
 @dataclass(frozen=True)
 class Period:
-    kind: str          # "day" | "month" | "year"
+    kind: str          # "day" | "month" | "year" | "range"
     start: dt.date
     end: dt.date       # включно
 
@@ -85,11 +85,14 @@ class Period:
             return f"{self.start:%d.%m.%Y} ({WEEKDAYS[self.start.weekday()]})"
         if self.kind == "month":
             return f"{MONTHS[self.start.month - 1]} {self.start.year}"
+        if self.kind == "range":
+            return f"{self.start:%d.%m.%Y} – {self.end:%d.%m.%Y}"
         return f"{self.start.year} рік"
 
     @property
     def slug(self) -> str:
-        return {"day": f"{self.start:%Y-%m-%d}", "month": f"{self.start:%Y-%m}", "year": f"{self.start:%Y}"}[self.kind]
+        return {"day": f"{self.start:%Y-%m-%d}", "month": f"{self.start:%Y-%m}", "year": f"{self.start:%Y}",
+                "range": f"{self.start:%Y-%m-%d}_{self.end:%Y-%m-%d}"}[self.kind]
 
     def previous(self) -> "Period":
         if self.kind == "day":
@@ -101,17 +104,25 @@ class Period:
             # той самий відрізок місяця (1..N), щоб порівняння «місяць до дати» було чесним
             span = (self.end - self.start).days
             return Period("month", start, min(end, start + dt.timedelta(days=span)))
+        if self.kind == "range":  # такий самий за довжиною відрізок безпосередньо перед
+            span = self.end - self.start
+            end = self.start - dt.timedelta(days=1)
+            return Period("range", end - span, end)
         start = self.start.replace(year=self.start.year - 1)
         return Period("year", start, self.end.replace(year=self.end.year - 1))
 
 
 def make_period(kind: str, ref: str | None, last_day: str) -> Period:
-    """kind=day: ref 'YYYY-MM-DD'; month: 'YYYY-MM'; year: 'YYYY'. Без ref — останній доступний період.
+    """kind=day: ref 'YYYY-MM-DD'; month: 'YYYY-MM'; year: 'YYYY'; range: 'YYYY-MM-DD..YYYY-MM-DD'.
+    Без ref — останній доступний період.
     Кінець обрізається датою останніх даних (місяць/рік «до дати»)."""
     last = dt.date.fromisoformat(last_day)
     if kind == "day":
         d = dt.date.fromisoformat(ref) if ref else last
         return Period("day", d, d)
+    if kind == "range":
+        a, b = sorted(dt.date.fromisoformat(x) for x in ref.split(".."))
+        return Period("range", a, min(b, last))
     if kind == "month":
         y, m = (int(x) for x in ref.split("-")) if ref else (last.year, last.month)
         start = dt.date(y, m, 1)
