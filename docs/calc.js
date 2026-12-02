@@ -1,4 +1,4 @@
-/* Калькулятор прибутковості (ліва панель): купівля на РДН країни A, продаж на РДН країни B. */
+/* Калькулятор прибутковості (вкладка «Арбітраж»): купівля на РДН країни A, продаж на РДН країни B. */
 (() => {
   "use strict";
   const H = window.Hub;
@@ -82,23 +82,25 @@
     const box = $("cResult");
     if (!res) {
       box.className = "result"; box.innerHTML = "Оберіть дві різні країни";
-      $("cTable").innerHTML = ""; $("cHint").textContent = ""; H.drawChart("cChart", H.HOUR_LABELS, []); return;
+      $("cTable").innerHTML = ""; $("cHint").textContent = ""; $("arbSum").innerHTML = ""; H.drawChart("cChart", H.HOUR_LABELS, []); return;
     }
     const period = c.scope === "day" ? `за ${c.day.slice(8)}.${c.day.slice(5, 7)}` : `за ${dates.length} дн.`;
     const avgM = res.traded ? res.total / (res.traded * res.mw || 1) : null;
     box.className = "result" + (res.total < 0 ? " loss" : "");
-    box.innerHTML = `<div class="sub" style="color:inherit;opacity:.85">${H.ZONE[A].name} → ${H.ZONE[B].name} · ${period}</div>
+    box.innerHTML = `<div class="sub">${H.ZONE[A].name} → ${H.ZONE[B].name} · ${period}</div>
       <div class="big">${res.total > 0 ? "+" : ""}${H.fmt(res.total, 0)} ${H.money()}</div>
       <div class="meta"><span>Прибуткових годин: <b>${res.plusHours}</b> з ${res.tradable} доступних</span>
         <span>Торгуємо: ${res.traded} год × ${H.fmt(res.mw, 0)} МВт = ${H.fmt(res.traded * res.mw, 0)} МВт·год</span>
         <span>Середня маржа: ${H.fmt(avgM, 2)} ${H.unit()}</span></div>`;
 
+    renderDirections(A, B, dates);
+
     const avg = a => H.mean(a);
     const marg = res.perHour.map(p => avg(p.m));
     H.drawChart("cChart", H.HOUR_LABELS, [{
       label: c.scope === "day" ? "Маржа" : "Середня маржа", data: marg,
-      colors: marg.map(v => v == null ? "transparent" : getComputedStyle(document.documentElement).getPropertyValue(v > 0 ? "--up" : "--down").trim()),
-    }], { type: "bar", horizontal: true, allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година", legend: false });
+      colors: marg.map(v => v == null ? "transparent" : H.css(v > 0 ? "--up" : "--down")),
+    }], { type: "bar", allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година", legend: false, zeroLine: true });
 
     const rows = H.HOURS.filter(hourSel).map(h => {
       const p = res.perHour[h];
@@ -110,6 +112,22 @@
     $("cHint").textContent = (res.noCrossData
       ? "Для цієї пари немає даних аукціону перетину (є лише кордони з Україною): ціна перетину взята 0, вкажіть її вручну. "
       : "Години без потужності на перетині не торгуються. ") + `Ціни в ${H.unit()}, години CET.`;
+  }
+
+  /** Обидва напрямки пари: скільки годин у плюс і середня маржа (колишній блок «Арбітраж: пара країн»). */
+  function renderDirections(A, B, dates) {
+    $("arbSum").innerHTML = [[A, B], [B, A]].map(([x, y]) => {
+      const plus = []; let hrs = 0;
+      for (const d of dates) for (const h of H.HOURS) {
+        if (!hourSel(h)) continue;
+        const r = H.margin(x, y, d, h); if (r.m == null) continue;
+        hrs++; if (r.m > 0) plus.push(r.m);
+      }
+      return `<div class="tile" style="--c:var(${H.ZONE[x].c})"><div class="k"><span>${H.ZONE[x].name} → ${H.ZONE[y].name}</span>
+        <span class="when">${x === A ? "обраний" : "зворотний"}</span></div>
+        <div class="v">${plus.length}<small>год у плюс</small></div>
+        <div class="d">${hrs ? H.fmt(plus.length / hrs * 100, 0) + "% доступних годин" : "немає даних перетину"} · сер. маржа ${H.fmt(H.mean(plus), 2)}</div></div>`;
+    }).join("");
   }
 
   H.onRender(update);

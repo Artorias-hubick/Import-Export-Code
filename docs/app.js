@@ -1,4 +1,4 @@
-/* Import/Export Hub — графіки, фільтри, аналітика. Дані: window.DATA з data.js (build_site.py). */
+/* KEGEN Import/Export Hub — вкладки, фільтри, графіки, аналітика. Дані: window.DATA з data.js (build_site.py). */
 (() => {
   "use strict";
   const D = window.DATA;
@@ -15,6 +15,8 @@
   const HOUR_LABELS = HOURS.map(h => String(h + 1));
   const PEAK = h => h >= 8 && h <= 19; // індекси 8..19 = години 9..20 CET
   const HOURSEL = { all: () => true, peak: PEAK, off: h => !PEAK(h) };
+  const TABS = ["overview", "day", "spread", "arb"];
+  const SPARK_DAYS = 14, HEAT_DAYS = 31;
 
   // ---------- утиліти
   const $ = id => document.getElementById(id);
@@ -35,6 +37,11 @@
     get: (k, def) => { try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); } catch (e) { return def; } },
     set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* приватне вікно */ } },
   };
+  /** Колір із прозорістю: "#00B8D9" + 0.2 → rgba(...). */
+  const alpha = (hex, a) => {
+    const m = hex.replace("#", "").match(/.{2}/g);
+    return m ? `rgba(${m.map(x => parseInt(x, 16)).join(",")},${a})` : hex;
+  };
 
   // ---------- дані
   const allDates = [...new Set(Object.values(D.rdn).flatMap(s => Object.keys(s)))].sort();
@@ -48,11 +55,16 @@
     return (fxCache[d] = D.fx[r]);
   }
 
+  // остання доба, на яку опубліковані ціни всіх країн (сусіди публікують D+1 пізніше за Україну)
+  const fullDate = [...allDates].reverse().find(d => ZONES.every(z => D.rdn[z.id][d])) || lastDate;
   const saved = store.get("hub-view", {});
+  const hashTab = location.hash.slice(1);
   const state = {
+    tab: TABS.includes(hashTab) ? hashTab : TABS.includes(saved.tab) ? saved.tab : "overview",
     from: addDays(lastDate, -29), to: lastDate, preset: "30",
     agg: saved.agg || "day", hours: saved.hours || "all", cur: saved.cur || "EUR",
-    zones: new Set(ZONES.map(z => z.id)), day: lastDate, arbDay: lastDate,
+    zones: new Set(ZONES.map(z => z.id)), day: fullDate,
+    heatZone: saved.heatZone || "HU", crossDir: saved.crossDir || "imp",
   };
 
   /** Ціна РДН зони z за добу d і годину h (0..23) у вибраній валюті. */
@@ -72,10 +84,11 @@
   const unit = () => state.cur === "EUR" ? "EUR/МВт·год" : "грн/МВт·год";
   const money = () => state.cur === "EUR" ? "€" : "грн";
   const datesIn = (a, b) => allDates.filter(d => d >= a && d <= b);
+  const spread = (z, d, h) => { const a = price(z, d, h), b = price("UA", d, h); return a == null || b == null ? null : a - b; };
 
   function bucketOf(d, h, single) {
     if (state.agg === "hour") return single ? String(h + 1) : `${dm(d)} ${String(h + 1).padStart(2, "0")}`;
-    return state.agg === "day" ? d : state.agg === "month" ? d.slice(0, 7) : d.slice(0, 4);
+    return state.agg === "day" ? dm(d) + "." + d.slice(2, 4) : state.agg === "month" ? d.slice(0, 7) : d.slice(0, 4);
   }
   function series(getter, dates) {
     const sel = HOURSEL[state.hours], acc = new Map(), single = dates.length === 1;
@@ -87,50 +100,73 @@
     return { labels: [...acc.keys()], values: [...acc.values()].map(mean) };
   }
 
-  // ---------- графіки
+  // ---------- графіки (стиль KEGEN: моноширинні підписи, тонка сітка, градієнтна заливка під лініями)
   const charts = {};
+  /** Вертикальний градієнт під лінією (для 1–2 серій, щоб не захаращувати). */
+  const areaFill = color => ctx => {
+    const { chart } = ctx, a = chart.chartArea;
+    if (!a) return "transparent";
+    const g = chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+    g.addColorStop(0, alpha(color, .28)); g.addColorStop(1, alpha(color, 0));
+    return g;
+  };
   /**
    * opts.allTicks — показати всі підписи осі X (1..24 для погодинних графіків).
    * opts.type — "line" | "bar"; для bar кожен стовпчик може мати свій колір (set.colors).
+   * opts.zeroLine — підсвітити нуль на осі значень (спреди, маржа).
    */
   function drawChart(id, labels, sets, opts = {}) {
-    const muted = css("--muted"), type = opts.type || "line";
+    const muted = css("--muted"), grid = css("--grid"), type = opts.type || "line";
+    const mono = { family: "JetBrains Mono", size: 10.5 }, fill = type === "line" && sets.length <= 2;
     const data = {
       labels, datasets: sets.map(s => type === "bar" ? {
-        label: s.label, data: s.data, backgroundColor: s.colors || css(s.c), borderRadius: 4, borderSkipped: "start",
-        maxBarThickness: 22, categoryPercentage: .8, barPercentage: .9,
+        label: s.label, data: s.data, backgroundColor: s.colors || css(s.c), borderRadius: 5, borderSkipped: false,
+        maxBarThickness: 18, categoryPercentage: .82, barPercentage: .9,
       } : {
-        label: s.label, data: s.data, borderColor: css(s.c), backgroundColor: css(s.c), borderWidth: 2,
-        pointRadius: labels.length <= 48 ? 3 : 0, pointHoverRadius: 5, tension: .2, spanGaps: false,
-        pointBorderColor: css("--surface"), pointBorderWidth: 1.5,
+        label: s.label, data: s.data, borderColor: css(s.c), borderWidth: 2,
+        backgroundColor: fill ? areaFill(css(s.c)) : css(s.c), fill: fill ? "origin" : false,
+        pointRadius: labels.length <= 31 ? 2.5 : 0, pointHoverRadius: 5, tension: .3, spanGaps: false,
+        pointBackgroundColor: css(s.c), pointBorderColor: css("--surface"), pointBorderWidth: 1.5,
       }),
     };
-    const horiz = !!opts.horizontal; // горизонтальні стовпчики: години 1..24 по вертикалі (вузька панель)
+    const horiz = !!opts.horizontal; // горизонтальні стовпчики: години 1..24 по вертикалі
     const options = {
       indexAxis: horiz ? "y" : "x",
-      responsive: true, maintainAspectRatio: false, animation: false,
+      responsive: true, maintainAspectRatio: false, animation: { duration: 250 },
       interaction: { mode: "index", intersect: false, axis: horiz ? "y" : "x" },
       plugins: {
-        legend: { display: sets.length > 1 && opts.legend !== false,
-          labels: { color: css("--text-2"), boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: "rectRounded",
-            font: { family: "Roboto", size: 12 } } },
-        tooltip: { backgroundColor: css("--container-high"), titleColor: css("--text"), bodyColor: css("--text"),
-          borderColor: css("--outline-variant"), borderWidth: 1, padding: 10, cornerRadius: 8,
+        legend: { display: sets.length > 1 && opts.legend !== false, align: "end",
+          labels: { color: css("--text-2"), boxWidth: 8, boxHeight: 8, usePointStyle: true, pointStyle: "circle", padding: 14,
+            font: { family: "Plus Jakarta Sans", size: 12, weight: "600" } } },
+        tooltip: { backgroundColor: css("--navy"), titleColor: css("--text"), bodyColor: css("--text-2"),
+          borderColor: css("--border"), borderWidth: 1, padding: 10, cornerRadius: 10, boxPadding: 4, usePointStyle: true,
+          titleFont: { family: "Plus Jakarta Sans", weight: "700" }, bodyFont: mono,
           callbacks: { title: it => opts.titlePrefix ? `${opts.titlePrefix} ${it[0].label}` : it[0].label,
             label: c => ` ${c.dataset.label}: ${fmt(horiz ? c.parsed.x : c.parsed.y, 2)}` } },
       },
     };
-    const catAxis = { ticks: { color: muted, maxRotation: 0, autoSkip: !opts.allTicks, maxTicksLimit: opts.allTicks ? undefined : 10,
-        font: { family: "Roboto", size: 11 } },
-      grid: { display: false }, border: { color: css("--outline-variant") },
+    const catAxis = { ticks: { color: muted, maxRotation: 0, autoSkip: !opts.allTicks, maxTicksLimit: opts.allTicks ? undefined : 12, font: mono },
+      grid: { display: false }, border: { color: css("--border") },
       title: opts.xTitle ? { display: true, text: opts.xTitle, color: muted, font: { size: 11 } } : undefined };
-    const valAxis = { ticks: { color: muted, callback: v => fmt(v, 0), font: { family: "Roboto", size: 11 } },
-      grid: { color: css("--grid") }, border: { display: false },
+    const valAxis = { ticks: { color: muted, callback: v => fmt(v, 0), font: mono, maxTicksLimit: 7 },
+      grid: { color: c => opts.zeroLine && c.tick.value === 0 ? css("--muted") : grid, lineWidth: c => opts.zeroLine && c.tick.value === 0 ? 1.2 : 1 },
+      border: { display: false },
       title: { display: true, text: opts.unit || unit(), color: muted, font: { size: 11 } } };
     options.scales = horiz ? { y: catAxis, x: valAxis } : { x: catAxis, y: valAxis };
     if (charts[id]) charts[id].destroy();
     charts[id] = new Chart($(id), { type, data, options });
   }
+
+  // ---------- вкладки
+  function showTab(t) {
+    state.tab = t;
+    document.querySelectorAll(".tab").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === t)));
+    TABS.forEach(x => { $("tab-" + x).hidden = x !== t; });
+    document.querySelectorAll(".toolbar [data-for]").forEach(f => { f.hidden = !f.dataset.for.split(" ").includes(t); });
+    if (location.hash.slice(1) !== t) history.replaceState(null, "", "#" + t);
+    render();
+  }
+  document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
   // ---------- елементи керування
   function segmented(boxId, items, isOn, onPick) {
@@ -156,6 +192,9 @@
     segmented("hours", [["all", "Усі"], ["peak", "Пік"], ["off", "Поза піком"]], v => v === state.hours,
       v => { state.hours = v; render(); }),
     segmented("cur", [["EUR", "EUR"], ["UAH", "грн"]], v => v === state.cur, v => { state.cur = v; render(); }),
+    segmented("heatZone", NEIGH.map(z => [z.id, z.id]), v => v === state.heatZone, v => { state.heatZone = v; render(); }),
+    segmented("crossDir", [["imp", "Імпорт → UA"], ["exp", "Експорт UA →"]], v => v === state.crossDir,
+      v => { state.crossDir = v; render(); }),
   ];
   ZONES.forEach(z => {
     const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.dataset.z = z.id;
@@ -164,7 +203,7 @@
     $("zones").appendChild(b);
   });
   const fromEl = $("from"), toEl = $("to");
-  [fromEl, toEl, $("day"), $("arbDay")].forEach(el => { el.min = firstDate; el.max = lastDate; });
+  [fromEl, toEl, $("day")].forEach(el => { el.min = firstDate; el.max = lastDate; });
   fromEl.addEventListener("change", () => { if (fromEl.value) { state.from = fromEl.value; state.preset = null; render(); } });
   toEl.addEventListener("change", () => { if (toEl.value) { state.to = toEl.value; state.preset = null; render(); } });
 
@@ -176,29 +215,33 @@
     $(inputId).addEventListener("change", e => { if (e.target.value) { state[key] = e.target.value; render(); } });
   }
   dayStepper("day", "dayPrev", "dayNext", "day");
-  dayStepper("arbDay", "arbPrev", "arbNext", "arbDay");
-  [$("arbA"), $("arbB")].forEach((sel, i) => {
-    ZONES.forEach(z => sel.add(new Option(z.name, z.id)));
-    sel.value = i ? "MD" : "UA";
-    sel.addEventListener("change", render);
-  });
 
-  // ---------- тема
-  const isDark = () => document.documentElement.dataset.theme
-    ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  // ---------- тема (за замовчуванням темна KEGEN)
+  const isDark = () => document.documentElement.dataset.theme !== "light";
   function syncThemeIcon() { $("themeIcon").textContent = isDark() ? "light_mode" : "dark_mode"; }
   $("theme").addEventListener("click", () => {
     const t = isDark() ? "light" : "dark";
     document.documentElement.dataset.theme = t;
-    try { localStorage.setItem("hub-theme", t); } catch (e) { /* без збереження */ }
+    try { localStorage.setItem("hub-theme-v2", t); } catch (e) { /* без збереження */ }
     syncThemeIcon(); render();
   });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { syncThemeIcon(); render(); });
 
   // кнопка «Оновити дані» — у update.js (запуск workflow через GitHub API + прогрес)
 
-  // ---------- блоки
+  // ---------- Огляд
   const dayAvg = (z, d, sel = () => true) => mean(HOURS.filter(sel).map(h => price(z, d, h)).filter(v => v != null));
+
+  /** Мініграфік (SVG) середньодобових цін за останні дні. */
+  function sparkline(values, color) {
+    const pts = values.map((v, i) => [i, v]).filter(p => p[1] != null);
+    if (pts.length < 2) return "";
+    const ys = pts.map(p => p[1]), lo = Math.min(...ys), hi = Math.max(...ys), W = 200, H = 34, n = values.length - 1 || 1;
+    const xy = pts.map(([i, v]) => [i / n * W, H - 3 - (hi === lo ? .5 : (v - lo) / (hi - lo)) * (H - 6)]);
+    const line = xy.map(p => p.map(x => x.toFixed(1)).join(",")).join(" ");
+    const area = `0,${H} ${line} ${xy[xy.length - 1][0].toFixed(1)},${H}`;
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <polygon points="${area}" fill="${alpha(color, .16)}"/><polyline points="${line}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
+  }
 
   function renderTiles(dates) {
     $("tiles").innerHTML = ZONES.filter(z => state.zones.has(z.id)).map(z => {
@@ -206,8 +249,10 @@
       if (!d) return "";
       const dPrev = addDays(d, -1), wk = datesIn(addDays(d, -7), dPrev);
       const v = dayAvg(z.id, d), p = dayAvg(z.id, dPrev), w = mean(wk.map(x => dayAvg(z.id, x)).filter(x => x != null));
-      return `<div class="tile"><div class="k">${swatch(z)}${z.name} · base ${dm(d)}</div>
-        <div class="v">${fmt(v)}</div><div class="d">до вчора ${pill(pct(v, p))} до 7 дн ${pill(pct(v, w))}</div></div>`;
+      const spark = Array.from({ length: SPARK_DAYS }, (_, i) => dayAvg(z.id, addDays(d, i - SPARK_DAYS + 1)));
+      return `<div class="tile" style="--c:var(${z.c})"><div class="k"><span>${z.name}</span><span class="when">base ${dm(d)}</span></div>
+        <div class="v">${fmt(v)}<small>${state.cur === "EUR" ? "€" : "грн"}</small></div>
+        <div class="d">д/д ${pill(pct(v, p))} до 7 дн ${pill(pct(v, w))}</div>${sparkline(spark, css(z.c))}</div>`;
     }).join("");
   }
 
@@ -228,13 +273,26 @@
     const prev = datesIn(addDays(state.from, -dates.length), addDays(state.from, -1));
     const rows = ZONES.filter(z => state.zones.has(z.id)).map(z => {
       const s = zoneStats(z.id, dates), p = zoneStats(z.id, prev);
-      return `<tr><td>${z.name}</td><td>${fmt(s.avg)}</td><td>${pill(pct(s.avg, p.avg))}</td><td>${fmt(s.base)}</td><td>${fmt(s.peak)}</td>
+      return `<tr><td>${swatch(z).replace("<i ", '<i class="sw" ')}${z.name}</td><td>${fmt(s.avg)}</td><td>${pill(pct(s.avg, p.avg))}</td><td>${fmt(s.base)}</td><td>${fmt(s.peak)}</td>
         <td>${fmt(s.min)}</td><td>${fmt(s.max)}</td><td>${fmt(s.vol)}</td><td>${fmt(s.range)}</td></tr>`;
     }).join("");
-    $("tStats").innerHTML = `<thead><tr><th>Країна</th><th>Середня</th><th>Δ до попер.</th><th>Base</th><th>Peak</th>
-      <th>Мін</th><th>Макс</th><th>Волатильність</th><th>Розмах доби</th></tr></thead><tbody>${rows}</tbody>`;
+    $("tStats").innerHTML = `<thead><tr><th>Країна</th><th>Середня</th><th>Δ</th><th>Base</th><th>Peak</th>
+      <th>Мін</th><th>Макс</th><th>Волат.</th><th>Розмах</th></tr></thead><tbody>${rows}</tbody>`;
   }
 
+  function renderOverview(dates, labels, hourOpts, zs) {
+    const rdn = zs.map(z => ({ z, s: series((d, h) => price(z.id, d, h), dates) }));
+    drawChart("cRdn", labels, rdn.map(({ z, s }) => ({ label: z.name, c: z.c, data: s.values })), hourOpts);
+    const aggName = { hour: "годину", day: "добу", month: "місяць", year: "рік" }[state.agg];
+    $("rdnSub").textContent = `${dates.length === 1 ? dm(dates[0]) : `${dm(dates[0])}–${dm(dates[dates.length - 1])}`} · ${unit()} · середнє за ${aggName}`;
+    const sel = HOURSEL[state.hours];
+    drawChart("cProfile", HOUR_LABELS, zs.map(z => ({ label: z.name, c: z.c,
+      data: HOURS.map(h => sel(h) ? mean(dates.map(d => price(z.id, d, h)).filter(v => v != null)) : null) })),
+      { allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година" });
+    renderTiles(dates); renderStats(dates);
+  }
+
+  // ---------- Погодинно (ціни + спред до України в одній таблиці)
   function renderDay() {
     const d = state.day; $("day").value = d;
     const zs = ZONES.filter(z => state.zones.has(z.id)), ns = zs.filter(z => z.id !== "UA"), hasUA = state.zones.has("UA");
@@ -243,13 +301,38 @@
     const head = `<tr><th>Година</th>${zs.map(z => `<th>${z.name}</th>`).join("")}` +
       (hasUA ? ns.map(z => `<th>${z.id} − UA</th>`).join("") : "") + "</tr>";
     const body = HOURS.map(h => {
-      const ua = price("UA", d, h);
-      const spr = hasUA ? ns.map(z => { const x = price(z.id, d, h); return colored(x == null || ua == null ? null : x - ua); }).join("") : "";
+      const spr = hasUA ? ns.map(z => colored(spread(z.id, d, h))).join("") : "";
       return `<tr class="${PEAK(h) ? "peak" : ""}"><td>${h + 1}</td>${zs.map(z => `<td>${fmt(price(z.id, d, h), 2)}</td>`).join("")}${spr}</tr>`;
     }).join("");
     const total = (label, sel) => `<tr class="total"><td>${label}</td>${zs.map(z => `<td>${fmt(dayAvg(z.id, d, sel), 2)}</td>`).join("")}` +
-      (hasUA ? ns.map(() => "<td></td>").join("") : "") + "</tr>";
+      (hasUA ? ns.map(z => colored(mean(HOURS.filter(sel).map(h => spread(z.id, d, h)).filter(v => v != null)))).join("") : "") + "</tr>";
     $("tDay").innerHTML = `<thead>${head}</thead><tbody>${body}${total("Base", () => true)}${total("Peak 9–20", PEAK)}</tbody>`;
+  }
+
+  // ---------- Спреди й перетини
+  function renderHeat(dates) {
+    const z = state.heatZone;
+    const ds = dates.filter(d => HOURS.some(h => spread(z, d, h) != null)).slice(-HEAT_DAYS).reverse();
+    // шкала за 95-м перцентилем модуля, щоб поодинокі викиди не «вибілювали» решту клітинок
+    const abs = ds.flatMap(d => HOURS.map(h => spread(z, d, h))).filter(v => v != null).map(Math.abs).sort((a, b) => a - b);
+    const lim = abs.length ? abs[Math.floor((abs.length - 1) * .95)] || 1 : 1;
+    const up = css("--up"), down = css("--down");
+    const color = v => v == null ? "transparent" : alpha(v > 0 ? up : down, .12 + .78 * Math.min(1, Math.abs(v) / lim));
+    $("heatMin").textContent = fmt(-lim, 0); $("heatMax").textContent = "+" + fmt(lim, 0);
+    $("tHeat").innerHTML = `<thead><tr><th>Доба</th>${HOUR_LABELS.map(l => `<th>${l}</th>`).join("")}</tr></thead><tbody>` +
+      ds.map(d => `<tr><td>${dm(d)}</td>${HOURS.map(h => {
+        const v = spread(z, d, h);
+        return `<td class="cell" style="background:${color(v)}" title="${dm(d)}, година ${h + 1}: ${v == null ? "немає даних" : (v > 0 ? "+" : "") + fmt(v, 2) + " " + unit()}">${v == null ? "" : fmt(v, 0)}</td>`;
+      }).join("")}</tr>`).join("") + "</tbody>";
+  }
+
+  function renderSpread(dates, labels, hourOpts, ns) {
+    drawChart("cSpread", labels, ns.map(z => ({ label: `${z.id} − UA`, c: z.c,
+      data: series((d, h) => spread(z.id, d, h), dates).values })), { ...hourOpts, zeroLine: true });
+    renderHeat(dates);
+    const exp = state.crossDir === "exp";
+    drawChart("cCross", labels, ns.map(z => ({ label: exp ? `UA → ${z.id}` : `${z.id} → UA`, c: z.c,
+      data: series((d, h) => cross(exp ? `UA-${z.id}` : `${z.id}-UA`, d, h), dates).values })), hourOpts);
   }
 
   /** Маржа торгівлі «купую в a, продаю в b» за годину; m = null, якщо на перетині немає потужності. */
@@ -261,62 +344,27 @@
     return { buy: pa, sell: pb, spread: pb - pa, c, m, noCrossData: !k && opts.manualCross == null };
   }
 
-  function renderArb(dates) {
-    const A = $("arbA").value, B = $("arbB").value, za = ZONE[A], zb = ZONE[B], d = state.arbDay;
-    $("arbDay").value = d;
-    $("arbSum").innerHTML = A === B ? "" : [[A, B], [B, A]].map(([x, y]) => {
-      const plus = []; let hrs = 0;
-      for (const dd of dates) for (const h of HOURS) { const r = margin(x, y, dd, h); if (r.m == null) continue; hrs++; if (r.m > 0) plus.push(r.m); }
-      return `<div class="tile"><div class="k">${swatch(ZONE[x])}${ZONE[x].name} → ${ZONE[y].name} · за період</div>
-        <div class="v">${plus.length} год у плюс</div><div class="d">${hrs ? fmt(plus.length / hrs * 100, 0) + "% годин" : "немає даних"} · сер. маржа ${fmt(mean(plus))}</div></div>`;
-    }).join("");
-    drawChart("cArb", HOUR_LABELS, [
-      { label: za.name, c: za.c, data: HOURS.map(h => price(A, d, h)) },
-      { label: zb.name, c: zb.c, data: HOURS.map(h => price(B, d, h)) }], { allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година" });
-    const hasCross = crossKey(A, B) || crossKey(B, A);
-    const head = `<tr><th>Година</th><th>${za.name}</th><th>${zb.name}</th><th>Спред ${B} − ${A}</th>` +
-      (hasCross ? `<th>Перетин ${A}→${B}</th><th>Маржа ${A}→${B}</th><th>Перетин ${B}→${A}</th><th>Маржа ${B}→${A}</th>` : "") + "</tr>";
-    const cell = r => r.c == null ? `<td>—</td><td class="note">немає потужності</td>` : `<td>${fmt(r.c, 2)}</td>${colored(r.m)}`;
-    $("tArb").innerHTML = `<thead>${head}</thead><tbody>${HOURS.map(h => {
-      const ab = margin(A, B, d, h), ba = margin(B, A, d, h);
-      return `<tr class="${PEAK(h) ? "peak" : ""}"><td>${h + 1}</td><td>${fmt(ab.buy, 2)}</td><td>${fmt(ab.sell, 2)}</td>${colored(ab.spread)}` +
-        (hasCross ? cell(ab) + cell(ba) : "") + "</tr>";
-    }).join("")}</tbody>`;
-  }
-
-  // ---------- головний рендер
+  // ---------- головний рендер: малюємо лише активну вкладку
   const listeners = [];
   function render() {
     if (state.from > state.to) [state.from, state.to] = [state.to, state.from];
     const dates = datesIn(state.from, state.to);
     if (state.agg === "hour" && dates.length > 31) state.agg = "day";
-    store.set("hub-view", { agg: state.agg === "hour" ? "day" : state.agg, hours: state.hours, cur: state.cur });
+    store.set("hub-view", { tab: state.tab, agg: state.agg === "hour" ? "day" : state.agg, hours: state.hours, cur: state.cur,
+      heatZone: state.heatZone, crossDir: state.crossDir });
     fromEl.value = state.from; toEl.value = state.to;
     syncers.forEach(f => f());
     document.querySelectorAll("#zones .chip").forEach(b => b.setAttribute("aria-pressed", String(state.zones.has(b.dataset.z))));
-    renderDay();
-    if (!dates.length) { listeners.forEach(f => f()); return; }
 
+    if (state.tab === "day") renderDay();
+    if (state.tab === "arb") listeners.forEach(f => f());
+    if (!dates.length || (state.tab !== "overview" && state.tab !== "spread")) return;
     const zs = ZONES.filter(z => state.zones.has(z.id)), ns = zs.filter(z => z.id !== "UA");
     const single = dates.length === 1 && state.agg === "hour";
     const hourOpts = single ? { allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година" } : {};
-    const rdn = zs.map(z => ({ z, s: series((d, h) => price(z.id, d, h), dates) }));
-    const labels = rdn.length ? rdn[0].s.labels : series(() => null, dates).labels;
-    drawChart("cRdn", labels, rdn.map(({ z, s }) => ({ label: z.name, c: z.c, data: s.values })), hourOpts);
-    const aggName = { hour: "годину", day: "добу", month: "місяць", year: "рік" }[state.agg];
-    $("rdnSub").textContent = `${dates.length === 1 ? dm(dates[0]) : `${dm(dates[0])}–${dm(dates[dates.length - 1])}`} · ${unit()} · середнє за ${aggName}`;
-
-    drawChart("cSpread", labels, ns.map(z => ({ label: z.name, c: z.c,
-      data: series((d, h) => { const a = price(z.id, d, h), b = price("UA", d, h); return a == null || b == null ? null : a - b; }, dates).values })), hourOpts);
-    const sel = HOURSEL[state.hours];
-    drawChart("cProfile", HOUR_LABELS, zs.map(z => ({ label: z.name, c: z.c,
-      data: HOURS.map(h => sel(h) ? mean(dates.map(d => price(z.id, d, h)).filter(v => v != null)) : null) })),
-      { allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година" });
-    drawChart("cExp", labels, ns.map(z => ({ label: `UA → ${z.id}`, c: z.c, data: series((d, h) => cross(`UA-${z.id}`, d, h), dates).values })), hourOpts);
-    drawChart("cImp", labels, ns.map(z => ({ label: `${z.id} → UA`, c: z.c, data: series((d, h) => cross(`${z.id}-UA`, d, h), dates).values })), hourOpts);
-
-    renderTiles(dates); renderStats(dates); renderArb(dates);
-    listeners.forEach(f => f());
+    const labels = series(() => null, dates).labels;
+    if (state.tab === "overview") renderOverview(dates, labels, hourOpts, zs);
+    else renderSpread(dates, labels, hourOpts, ns);
   }
 
   $("freshText").textContent = `Дані до ${dm(lastDate)} · оновлено ${D.updated.slice(8, 10)}.${D.updated.slice(5, 7)} ${D.updated.slice(11)}`;
@@ -324,6 +372,6 @@
 
   // спільне API для калькулятора (calc.js)
   window.Hub = { D, ZONES, ZONE, HOURS, HOUR_LABELS, PEAK, HOURSEL, state, firstDate, lastDate, addDays, datesIn, fmt, mean,
-    price, cross, crossKey, margin, unit, money, drawChart, segmented, colored, onRender: f => listeners.push(f), render };
-  document.addEventListener("DOMContentLoaded", render);
+    price, cross, crossKey, margin, unit, money, drawChart, segmented, colored, swatch, css, onRender: f => listeners.push(f), render };
+  document.addEventListener("DOMContentLoaded", () => showTab(state.tab));
 })();
