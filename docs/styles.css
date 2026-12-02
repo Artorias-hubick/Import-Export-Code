@@ -146,8 +146,9 @@ td.up, td.down { font-weight: 600; }
 .heat th, .heat td { padding: 0; height: 24px; text-align: center; border: 1px solid var(--bg); }
 .heat th { font: 600 10.5px var(--mono); text-transform: none; letter-spacing: 0; }
 .heat td:first-child, .heat th:first-child { width: 64px; padding: 0 8px; text-align: left; font: 600 11px var(--mono); background: var(--navy); position: sticky; left: 0; }
-.heat td.cell { color: transparent; cursor: default; }
-.heat td.cell:hover { outline: 2px solid var(--text); color: var(--text); font: 600 10px var(--mono); }
+.heat td.cell { color: var(--text-2); font: 500 10.5px var(--mono); cursor: default; }
+.heat td.cell.strong { color: var(--text); font-weight: 700; }
+.heat td.cell:hover { outline: 2px solid var(--text); outline-offset: -2px; }
 .legend-scale { display: flex; align-items: center; gap: 8px; font: 500 11px var(--mono); color: var(--muted); }
 .legend-scale .bar { width: 160px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--down), var(--elevated), var(--up)); }
 

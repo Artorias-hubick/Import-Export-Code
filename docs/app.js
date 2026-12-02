@@ -181,8 +181,8 @@
   const PRESETS = [["1", "День"], ["7", "7 дн"], ["30", "30 дн"], ["90", "90 дн"], ["ytd", "З поч. року"], ["365", "Рік"], ["all", "Усе"]];
   const syncers = [
     segmented("presets", PRESETS, v => v === state.preset, v => {
-      state.to = lastDate;
-      state.from = v === "all" ? firstDate : v === "ytd" ? lastDate.slice(0, 4) + "-01-01" : addDays(lastDate, 1 - +v);
+      state.to = v === "1" ? fullDate : lastDate;
+      state.from = v === "1" ? fullDate : v === "all" ? firstDate : v === "ytd" ? lastDate.slice(0, 4) + "-01-01" : addDays(lastDate, 1 - +v);
       if (v === "1") state.agg = "hour";
       else if (state.agg === "hour" && +v > 31) state.agg = "day";
       state.preset = v; render();
@@ -202,8 +202,13 @@
     b.addEventListener("click", () => { state.zones.has(z.id) ? state.zones.delete(z.id) : state.zones.add(z.id); render(); });
     $("zones").appendChild(b);
   });
-  const fromEl = $("from"), toEl = $("to");
-  [fromEl, toEl, $("day")].forEach(el => { el.min = firstDate; el.max = lastDate; });
+  const fromEl = $("from"), toEl = $("to"), oneEl = $("oneDay");
+  [fromEl, toEl, oneEl, $("day")].forEach(el => { el.min = firstDate; el.max = lastDate; });
+  // режим «одна доба» (пресет «День» або from = to): одне поле дати з кроками ◀ ▶ замість двох
+  const setOneDay = d => { if (d >= firstDate && d <= lastDate) { state.from = state.to = d; state.preset = "1"; render(); } };
+  $("oneDayPrev").addEventListener("click", () => setOneDay(addDays(state.from, -1)));
+  $("oneDayNext").addEventListener("click", () => setOneDay(addDays(state.from, 1)));
+  oneEl.addEventListener("change", () => { if (oneEl.value) setOneDay(oneEl.value); });
   fromEl.addEventListener("change", () => { if (fromEl.value) { state.from = fromEl.value; state.preset = null; render(); } });
   toEl.addEventListener("change", () => { if (toEl.value) { state.to = toEl.value; state.preset = null; render(); } });
 
@@ -322,7 +327,7 @@
     $("tHeat").innerHTML = `<thead><tr><th>Доба</th>${HOUR_LABELS.map(l => `<th>${l}</th>`).join("")}</tr></thead><tbody>` +
       ds.map(d => `<tr><td>${dm(d)}</td>${HOURS.map(h => {
         const v = spread(z, d, h);
-        return `<td class="cell" style="background:${color(v)}" title="${dm(d)}, година ${h + 1}: ${v == null ? "немає даних" : (v > 0 ? "+" : "") + fmt(v, 2) + " " + unit()}">${v == null ? "" : fmt(v, 0)}</td>`;
+        return `<td class="cell${v != null && Math.abs(v) > lim * .55 ? " strong" : ""}" style="background:${color(v)}" title="${dm(d)}, година ${h + 1}: ${v == null ? "немає даних" : (v > 0 ? "+" : "") + fmt(v, 2) + " " + unit()}">${v == null ? "" : fmt(v, 0)}</td>`;
       }).join("")}</tr>`).join("") + "</tbody>";
   }
 
@@ -331,8 +336,15 @@
       data: series((d, h) => spread(z.id, d, h), dates).values })), { ...hourOpts, zeroLine: true });
     renderHeat(dates);
     const exp = state.crossDir === "exp";
-    drawChart("cCross", labels, ns.map(z => ({ label: exp ? `UA → ${z.id}` : `${z.id} → UA`, c: z.c,
-      data: series((d, h) => cross(exp ? `UA-${z.id}` : `${z.id}-UA`, d, h), dates).values })), hourOpts);
+    const sets = ns.map(z => ({ label: exp ? `UA → ${z.id}` : `${z.id} → UA`, c: z.c,
+      data: series((d, h) => cross(exp ? `UA-${z.id}` : `${z.id}-UA`, d, h), dates).values }))
+      .filter(s => s.data.some(v => v != null));
+    const none = !sets.length;
+    $("cCrossChart").parentElement.hidden = none;
+    $("crossEmpty").hidden = !none;
+    $("crossEmpty").textContent = none ? `За обраний період немає цін аукціону на ${exp ? "експорт з України" : "імпорт в Україну"}` +
+      " (перетин без потужності або дані ще не опубліковані)." : "";
+    if (!none) drawChart("cCrossChart", labels, sets, hourOpts);
   }
 
   /** Маржа торгівлі «купую в a, продаю в b» за годину; m = null, якщо на перетині немає потужності. */
@@ -352,7 +364,10 @@
     if (state.agg === "hour" && dates.length > 31) state.agg = "day";
     store.set("hub-view", { tab: state.tab, agg: state.agg === "hour" ? "day" : state.agg, hours: state.hours, cur: state.cur,
       heatZone: state.heatZone, crossDir: state.crossDir });
-    fromEl.value = state.from; toEl.value = state.to;
+    fromEl.value = state.from; toEl.value = state.to; oneEl.value = state.from;
+    const oneDay = state.from === state.to, onTab = f => f.dataset.for.split(" ").includes(state.tab);
+    $("rangeField").hidden = oneDay || !onTab($("rangeField"));
+    $("oneDayField").hidden = !oneDay || !onTab($("oneDayField"));
     syncers.forEach(f => f());
     document.querySelectorAll("#zones .chip").forEach(b => b.setAttribute("aria-pressed", String(state.zones.has(b.dataset.z))));
 
