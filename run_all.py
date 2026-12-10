@@ -76,13 +76,22 @@ def attempt(first: bool, tomorrow: dt.date, missing_before: list[str]) -> list[s
         return ["перевірка таблиці"]
 
 
+SKIP_IF_SENT_ENV = "KT_SKIP_IF_SENT"  # workflow ставить "true" для запусків за розкладом
+
+
+def report_sent_for(day: dt.date) -> bool:
+    if not os.path.exists(REPORT_MARK):
+        return False
+    with open(REPORT_MARK, encoding="utf-8") as f:
+        return f.read().strip() == day.isoformat()
+
+
 def publish(day: dt.date) -> None:
     """Сайт + звіт (текст і PDF). Звіт — один раз на дату (повторний запуск у той самий день його не дублює)."""
     import build_site
     import tg_report
     _step("сайт", build_site.main)
-    sent = open(REPORT_MARK, encoding="utf-8").read().strip() if os.path.exists(REPORT_MARK) else ""
-    if sent == day.isoformat():
+    if report_sent_for(day):
         print(f"Звіт за {day} уже надіслано.")
     elif _step("звіт", lambda: tg_report.send(day)):
         with open(REPORT_MARK, "w", encoding="utf-8") as f:
@@ -98,6 +107,10 @@ def run_step(step: str, tomorrow: dt.date) -> int:
     """Те саме, що --once, але по етапах: workflow запускає їх окремими кроками,
     і сайт рахує відсоток виконання за завершеними кроками."""
     print(f"===== {dt.datetime.now(KYIV):%Y-%m-%d %H:%M} (Київ) · етап {step} =====", flush=True)
+    if os.environ.get(SKIP_IF_SENT_ENV) == "true" and report_sent_for(tomorrow):
+        # запуск за розкладом: звіт на завтра вже надіслано — нічого не викачуємо повторно
+        print(f"Звіт на {tomorrow} уже надіслано — етап {step} пропущено.", flush=True)
+        return 0
     if step == "jao":
         args = update_crossings.argparse.Namespace(
             corridors=",".join(update_crossings.SHEETS), date_from=None, date_to=None, overwrite=False)
