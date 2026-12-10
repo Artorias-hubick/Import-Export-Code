@@ -199,3 +199,11 @@ td.up, td.down { font-weight: 600; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
 a.icon-btn { text-decoration: none; }
+
+/* спред по напрямках: немає фізичного перетину / вигідна година */
+td.nocross { color: var(--text-3, #8a94a6); background: repeating-linear-gradient(45deg, transparent 0 5px, rgba(127,127,127,.08) 5px 10px); text-align: center; }
+td.win { background: rgba(16, 185, 129, .16); font-weight: 700; }
+.heat td.cell.nocross { color: var(--text-3, #8a94a6); }
+.heat td.cell.win { box-shadow: inset 0 0 0 2px var(--text); }
+th.grp { text-align: center; border-bottom: 1px solid var(--border); }
+th.grp.exp, th.grp.imp, th.sep, td.sep { border-left: 2px solid var(--border-strong, var(--border)); }

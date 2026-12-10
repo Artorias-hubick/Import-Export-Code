@@ -1,7 +1,9 @@
 """Детальний PDF-звіт KEGEN «РДН і перетини» за добу, місяць або рік (reportlab + matplotlib).
 
   render(prices, report) -> шлях до PDF у папці reports/
-Структура: ключові показники → висновок → графік цін → спреди й арбітраж → перетини → деталізація.
+Структура: ключові показники → висновок → вигідні години → теплова карта маржі → графіки цін →
+арбітраж → перетини → деталізація (для доби — ще погодинний спред Експорт / Імпорт).
+Спред і маржа — лише в години з фізичним перетином (#DIV/0! у таблиці перетинів = перетину не було).
 """
 from __future__ import annotations
 
@@ -89,6 +91,62 @@ def _x_labels(kind: str, days: list[str]) -> list[str]:
     return [f"{d[8:]}.{d[5:7]}" for d in days] if kind != "day" else [str(h + 1) for h in range(24)]
 
 
+DIRS = [("exp", z, f"UA→{z}") for z in rd.NEIGHBOURS] + [("imp", z, f"{z}→UA") for z in rd.NEIGHBOURS]
+NO_CROSS_NOTE = ("«—» / сірий — фізичного перетину не було (#DIV/0! у таблиці), спред не рахується; "
+                 "0 у таблиці перетинів — перетин був, ціна аукціону 0.")
+
+
+def _pair(direction: str, z: str) -> tuple[str, str]:
+    return ("UA", z) if direction == "exp" else (z, "UA")
+
+
+def _heat_matrix(p: rd.Prices, rep: dict) -> list[list]:
+    """10 напрямків × 24 години: маржа після оплати перетину (за період — середня по днях з перетином)."""
+    days = rep["period"].days
+    out = []
+    for direction, z, _ in DIRS:
+        buy, sell = _pair(direction, z)
+        row = []
+        for h in range(24):
+            vals = [rd.hour_margin(p, buy, sell, d, h)[1] for d in days]
+            row.append(rd.avg(vals))
+        out.append(row)
+    return out
+
+
+def _heatmap(p: rd.Prices, rep: dict) -> Image:
+    import numpy as np
+    from matplotlib.colors import TwoSlopeNorm
+    data = np.array([[np.nan if v is None else v for v in row] for row in _heat_matrix(p, rep)], dtype=float)
+    finite = np.abs(data[~np.isnan(data)])
+    lim = float(np.percentile(finite, 95)) if finite.size else 1.0
+    lim = max(lim, 1.0)
+    height_mm = 70
+    fig, ax = plt.subplots(figsize=(CONTENT_W / 72, height_mm / 25.4), dpi=170)
+    cmap = plt.get_cmap("RdYlGn").copy()
+    cmap.set_bad("#E5E7EB")
+    ax.imshow(np.ma.masked_invalid(data), cmap=cmap, norm=TwoSlopeNorm(vmin=-lim, vcenter=0, vmax=lim), aspect="auto")
+    for r in range(data.shape[0]):
+        for c in range(24):
+            v = data[r, c]
+            txt, color = ("×", "#94A3B8") if np.isnan(v) else (f"{v:.0f}".replace("-", "−"), NAVY)
+            ax.text(c, r, txt, ha="center", va="center", fontsize=4.6, color=color,
+                    fontweight="bold" if not np.isnan(v) and v > 0 else "normal")
+    ax.set_xticks(range(24), [str(h + 1) for h in range(24)], fontsize=5.5)
+    ax.set_yticks(range(len(DIRS)), [d[2] for d in DIRS], fontsize=6)
+    ax.axhline(len(rd.NEIGHBOURS) - .5, color=NAVY, linewidth=1.2)
+    ax.tick_params(length=0, colors=MUTED)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.set_xlabel("Година (CET)", fontsize=6, color=MUTED)
+    fig.tight_layout(pad=.4)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    plt.close(fig)
+    buf.seek(0)
+    return Image(buf, width=CONTENT_W, height=height_mm * mm)
+
+
 # ---------- таблиці
 
 def _table(rows: list[list], widths: list[float], highlight_first: bool = True, colored_cols=()) -> Table:
@@ -157,6 +215,36 @@ def _conclusion(rep: dict, st: dict) -> list:
     return out
 
 
+def _profit_section(rep: dict, st: dict) -> list:
+    """Конкретні вигідні години по кожному напрямку (маржа після оплати перетину > 0)."""
+    kind = rep["period"].kind
+    rows = [["Напрямок", "Вигідних год", "Години (CET)" if kind == "day" else "Найчастіші години доби",
+             "Сер. маржа, €", "Найкраща година", "Сума на 1 МВт, €"]]
+    for direction, z, label in DIRS:
+        m = rep["arb"][z][direction]
+        if not m["plus_hours"]:
+            continue
+        hours = [h for _, _, h in m["plus_list"]]
+        if kind == "day":
+            when = rd.hour_ranges(hours)
+        else:  # години доби, у які найчастіше було вигідно
+            counts = sorted({h: hours.count(h) for h in hours}.items(), key=lambda x: (-x[1], x[0]))[:6]
+            when = ", ".join(f"{h + 1} (×{n})" for h, n in sorted(counts))
+        v, d, h = m["best"]
+        best = f"+{rd.fmt(v, 1)} о {h + 1} год" if kind == "day" else f"+{rd.fmt(v, 1)} ({d[8:]}.{d[5:7]}, {h + 1} год)"
+        tag = "Експорт " if direction == "exp" else "Імпорт "
+        rows.append([tag + label, str(m["plus_hours"]), Paragraph(when, st["cell"]),
+                     "+" + rd.fmt(m["avg_margin"], 1), best, rd.fmt(m["profit_1mw"], 0)])
+    if len(rows) == 1:
+        return [Paragraph("Вигідних годин немає ні в експорті, ні в імпорті: у години з фізичним перетином "
+                          "маржа після оплати перетину ≤ 0.", st["p"])]
+    w = [30, 18, 52, 20, 34, 24]
+    scale = CONTENT_W / (sum(w) * mm)
+    t = _table(rows, [x * mm * scale for x in w])
+    t.setStyle(TableStyle([("ALIGN", (2, 0), (2, -1), "LEFT")]))
+    return [t]
+
+
 def _arb_table(rep: dict, direction: str) -> Table:
     kind = rep["period"].kind
     title = "Експорт UA→" if direction == "exp" else "Імпорт →UA з"
@@ -189,20 +277,68 @@ def _cross_table(rep: dict) -> Table:
     return t
 
 
+def _day_prices(p: rd.Prices, d: str) -> Table:
+    rows = [["Год"] + [rd.NAMES[z] for z in rd.ZONES]]
+    for h in range(24):
+        rows.append([str(h + 1)] + [rd.fmt(p.hours(z, d)[h], 2) for z in rd.ZONES])
+    for label, hs in (("Base", range(24)), ("Peak 9–20", rd.PEAK)):
+        rows.append([label] + [rd.fmt(rd.avg(p.hours(z, d)[h] for h in hs), 2) for z in rd.ZONES])
+    w = CONTENT_W / 6.6
+    t = _table(rows, [w * .6] + [w] * 6)
+    t.setStyle(TableStyle([("FONT", (0, 25), (-1, 26), "KG-Bold", 7.8),
+                           ("LINEABOVE", (0, 25), (-1, 25), .8, colors.HexColor(NAVY))]))
+    return t
+
+
+def _day_spreads(p: rd.Prices, d: str) -> Table:
+    """Год × (Експорт UA→5 | Імпорт 5→UA): спред лише в години з фізичним перетином; зелене — маржа > 0."""
+    n = len(rd.NEIGHBOURS)
+    rows = [["Год", "ЕКСПОРТ  UA → сусід"] + [""] * (n - 1) + ["ІМПОРТ  сусід → UA"] + [""] * (n - 1),
+            [""] + list(rd.NEIGHBOURS) * 2]
+    style = [("SPAN", (1, 0), (n, 0)), ("SPAN", (n + 1, 0), (2 * n, 0)), ("SPAN", (0, 0), (0, 1)),
+             ("ALIGN", (1, 0), (-1, 1), "CENTER"),
+             ("FONT", (0, 0), (-1, 1), "KG-Bold", 7.2), ("TEXTCOLOR", (0, 0), (-1, 1), colors.white),
+             ("BACKGROUND", (0, 0), (-1, 1), colors.HexColor(NAVY)),
+             ("LINEBEFORE", (n + 1, 0), (n + 1, -1), 1.2, colors.HexColor(NAVY))]
+    sums = {(dr, z): [] for dr, z, _ in DIRS}
+    plus = {(dr, z): 0 for dr, z, _ in DIRS}
+    for h in range(24):
+        row = [str(h + 1)]
+        for col, (direction, z, _) in enumerate(DIRS, start=1):
+            spread, margin = rd.hour_margin(p, *_pair(direction, z), d, h)
+            r = h + 2
+            if spread is None:
+                row.append("—")
+                style.append(("TEXTCOLOR", (col, r), (col, r), colors.HexColor("#A0AEC0")))
+                style.append(("BACKGROUND", (col, r), (col, r), colors.HexColor("#EEF1F6")))
+                continue
+            sums[(direction, z)].append(spread)
+            row.append(rd.fmt(spread, 1, sign=True))
+            if margin > 0:
+                plus[(direction, z)] += 1
+                style += [("BACKGROUND", (col, r), (col, r), colors.HexColor("#C9F2DC")),
+                          ("FONT", (col, r), (col, r), "KG-Bold", 7.6), ("TEXTCOLOR", (col, r), (col, r), colors.HexColor(UP))]
+        rows.append(row)
+    rows.append(["Сер."] + [rd.fmt(rd.avg(sums[(dr, z)]), 1, sign=True) for dr, z, _ in DIRS])
+    rows.append(["Вигід."] + [f"{plus[(dr, z)]} год" for dr, z, _ in DIRS])
+    w = CONTENT_W / (len(DIRS) + .9)
+    t = Table(rows, colWidths=[w * .9] + [w] * len(DIRS), repeatRows=2)
+    t.setStyle(TableStyle([
+        ("FONT", (0, 2), (-1, -1), "KG", 7.4), ("ALIGN", (1, 2), (-1, -1), "RIGHT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ROWBACKGROUNDS", (0, 2), (-1, -1), [colors.white, colors.HexColor("#F3F6FB")]),
+        ("LINEBELOW", (0, 0), (-1, -1), .3, colors.HexColor(GRID)),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+        ("FONT", (0, 2), (0, -1), "KG-Bold", 7.4), ("FONT", (0, 26), (-1, 27), "KG-Bold", 7.4),
+        ("LINEABOVE", (0, 26), (-1, 26), .8, colors.HexColor(NAVY)),
+    ] + style))
+    return t
+
+
 def _detail(p: rd.Prices, rep: dict) -> tuple[str, Table]:
     per = rep["period"]
     if per.kind == "day":
-        d = per.start.isoformat()
-        cols = rd.ZONES + [f"{z}−UA" for z in rd.NEIGHBOURS]
-        rows = [["Год"] + cols]
-        ua = p.hours("UA", d)
-        for h in range(24):
-            prices = [p.hours(z, d)[h] for z in rd.ZONES]
-            spreads = [None if x is None or ua[h] is None else x - ua[h] for x in prices[1:]]
-            rows.append([str(h + 1)] + [rd.fmt(v, 2) for v in prices] + [rd.fmt(v, 1, sign=True) for v in spreads])
-        w = CONTENT_W / (len(cols) + .6)
-        return "Погодинні ціни та спред до України, €/МВт·год (години CET)", \
-            _table(rows, [w * .6] + [w] * len(cols), colored_cols=range(7, 12))
+        return "Погодинні ціни РДН, €/МВт·год (години CET)", _day_prices(p, per.start.isoformat())
     if per.kind == "month" or (per.kind == "range" and len(per.days) <= 62):
         rows = [["Доба"] + rd.ZONES + ["Курс"]]
         for d in rep["days"]:
@@ -233,17 +369,10 @@ def _charts(p: rd.Prices, rep: dict) -> list:
         d = per.start.isoformat()
         x = _x_labels("day", [])
         prices = {z: ([v for v in p.hours(z, d)], ZONE_COLORS[z]) for z in rd.ZONES}
-        ua = p.hours("UA", d)
-        spreads = {f"{z}−UA": ([None if v is None or u is None else v - u for v, u in zip(p.hours(z, d), ua)], ZONE_COLORS[z])
-                   for z in rd.NEIGHBOURS}
-        return [("Погодинні ціни РДН, €/МВт·год (CET)", _chart(lambda ax: _lines(ax, x, prices, "€/МВт·год"))),
-                ("Спред сусід − Україна по годинах", _chart(lambda ax: _lines(ax, x, spreads, "€/МВт·год", zero=True), 52))]
+        return [("Погодинні ціни РДН, €/МВт·год (CET)", _chart(lambda ax: _lines(ax, x, prices, "€/МВт·год")))]
     days = rep["days"]
     x = _x_labels(per.kind, days)
     daily = {z: ([rd.avg(p.hours(z, d)) for d in days], ZONE_COLORS[z]) for z in rd.ZONES}
-    ua_daily = daily["UA"][0]
-    spreads = {f"{z}−UA": ([None if a is None or b is None else a - b for a, b in zip(daily[z][0], ua_daily)], ZONE_COLORS[z])
-               for z in rd.NEIGHBOURS}
     profile = {z: ([rd.avg(p.hours(z, d)[h] for d in days) for h in range(24)], ZONE_COLORS[z]) for z in rd.ZONES}
 
     def thin(ax):  # для року — підписи рідше
@@ -251,7 +380,6 @@ def _charts(p: rd.Prices, rep: dict) -> list:
             ax.set_xticks(range(0, len(x), max(1, len(x) // 12)))
     hx = [str(h + 1) for h in range(24)]
     return [("Base-ціна за добу, €/МВт·год", _chart(lambda ax: (_lines(ax, x, daily, "€/МВт·год"), thin(ax)))),
-            ("Спред сусід − Україна (середнє за добу)", _chart(lambda ax: (_lines(ax, x, spreads, "€/МВт·год", zero=True), thin(ax)), 52)),
             ("Середній профіль доби (години CET)", _chart(lambda ax: _lines(ax, hx, profile, "€/МВт·год"), 52))]
 
 
@@ -302,6 +430,14 @@ def render(p: rd.Prices, rep: dict, out_dir: str = OUT_DIR) -> str:
              Paragraph(f"Ціни в EUR/МВт·год · peak — години 9–20 CET{days_note}", st["small"]), Spacer(1, 4 * mm),
              Paragraph("Ключові показники", st["h2"]), *_kpi(rep), Spacer(1, 3 * mm),
              Paragraph("Висновок", st["h2"]), *_conclusion(rep, st)]
+    story += [Paragraph("Вигідні години: напрямок і години з маржею > 0", st["h2"]),
+              Paragraph("Маржа = ціна продажу − ціна купівлі − ціна перетину; лише години з фізичним перетином.",
+                        st["small"]), Spacer(1, 2 * mm), *_profit_section(rep, st)]
+    heat_title = ("Теплова карта маржі по годинах, €/МВт·год" if per.kind == "day"
+                  else "Теплова карта: середня маржа за годину доби, €/МВт·год")
+    story.append(KeepTogether([Paragraph(heat_title, st["h2"]),
+                               Paragraph("Зелене — вигідно (маржа > 0), червоне — збиток. " + NO_CROSS_NOTE.replace("«—» / сірий", "«×» / сірий"),
+                                         st["small"]), _heatmap(p, rep)]))
     for title, img in _charts(p, rep):
         story.append(KeepTogether([Paragraph(title, st["h2"]), img]))
     story += [KeepTogether([Paragraph("Арбітраж: маржа після оплати перетину", st["h2"]),
@@ -311,5 +447,9 @@ def render(p: rd.Prices, rep: dict, out_dir: str = OUT_DIR) -> str:
               KeepTogether([Paragraph("Перетини: потужність і ціни аукціонів", st["h2"]), _cross_table(rep)])]
     title, table = _detail(p, rep)
     story += [PageBreak(), Paragraph(title, st["h2"]), table]
+    if per.kind == "day":
+        story += [PageBreak(), Paragraph("Погодинний спред по напрямках, €/МВт·год (години CET)", st["h2"]),
+                  Paragraph("Спред = ціна продажу − ціна купівлі. Зелене — вигідна година (маржа після оплати перетину > 0). "
+                            + NO_CROSS_NOTE, st["small"]), Spacer(1, 2 * mm), _day_spreads(p, per.start.isoformat())]
     doc.build(story, onFirstPage=_page(rep), onLaterPages=_page(rep))
     return path

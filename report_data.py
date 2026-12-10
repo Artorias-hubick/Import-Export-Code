@@ -156,32 +156,53 @@ def zone_stats(p: Prices, zone: str, days: list[str]) -> dict:
             "vol": pstdev(daily) if len(daily) > 1 else None, "days": len(daily), "daily": daily}
 
 
+def hour_margin(p: Prices, buy: str, sell: str, day: str, h: int) -> tuple[float | None, float | None]:
+    """(спред, маржа) за годину для «купую в buy, продаю в sell».
+    Перетин у таблиці: число (зокрема 0) — фізичний перетин був; #DIV/0! (None) — перетину не було,
+    тоді спред некоректний і повертається (None, None)."""
+    b, s, c = p.hours(buy, day)[h], p.hours(sell, day)[h], p.cross(f"{buy}-{sell}", day)[h]
+    if b is None or s is None or c is None:
+        return None, None
+    return s - b, s - b - c
+
+
 def margins(p: Prices, buy: str, sell: str, days: list[str]) -> dict:
     """Купівля на РДН `buy`, продаж на РДН `sell` з оплатою перетину buy→sell.
-    Маржа рахується лише в години, коли на перетині є потужність (є ціна аукціону)."""
+    Спред і маржа рахуються лише в години з фізичним перетином (у таблиці є число, не #DIV/0!)."""
     key = f"{buy}-{sell}"
-    cap = plus = 0
-    plus_m, spreads, cross_vals = [], [], []
-    best = None
+    cap = hours = 0
+    plus_list, spreads, cross_vals = [], [], []
     for d in days:
         b, s, c = p.hours(buy, d), p.hours(sell, d), p.cross(key, d)
         for h in range(24):
             if b[h] is None or s[h] is None:
                 continue
-            spreads.append(s[h] - b[h])
-            if c[h] is None:
+            hours += 1
+            if c[h] is None:  # #DIV/0! — фізичного перетину не було
                 continue
             cap += 1
+            spreads.append(s[h] - b[h])
             cross_vals.append(c[h])
             m = s[h] - b[h] - c[h]
             if m > 0:
-                plus += 1
-                plus_m.append(m)
-                if best is None or m > best[0]:
-                    best = (m, d, h)
-    return {"key": key, "spread": avg(spreads), "cap_hours": cap, "plus_hours": plus,
-            "avg_margin": avg(plus_m), "profit_1mw": sum(plus_m), "best": best,
-            "cross_avg": avg(cross_vals), "hours": len(spreads)}
+                plus_list.append((m, d, h))
+    plus_m = [x[0] for x in plus_list]
+    return {"key": key, "spread": avg(spreads), "cap_hours": cap, "plus_hours": len(plus_list),
+            "avg_margin": avg(plus_m), "profit_1mw": sum(plus_m), "best": max(plus_list, default=None),
+            "plus_list": plus_list, "cross_avg": avg(cross_vals), "hours": hours}
+
+
+def hour_ranges(hours: list[int]) -> str:
+    """[7, 8, 9, 17] (індекси 0..23) → «8–10, 18» (години 1..24)."""
+    hs = sorted(set(h + 1 for h in hours))
+    parts, i = [], 0
+    while i < len(hs):
+        j = i
+        while j + 1 < len(hs) and hs[j + 1] == hs[j] + 1:
+            j += 1
+        parts.append(str(hs[i]) if i == j else f"{hs[i]}–{hs[j]}")
+        i = j + 1
+    return ", ".join(parts)
 
 
 def build_report(p: Prices, period: Period) -> dict:
@@ -201,15 +222,12 @@ def direction_summary(arb: dict, direction: str) -> str:
     if good:
         parts = [f"{z} {m['plus_hours']} год (сер. +{fmt(m['avg_margin'], 0)} €)" for z, m in good[:4]]
         return "вигідний: " + ", ".join(parts)
-    spreads = [m["spread"] for _, m in rows if m["spread"] is not None]
-    no_cap = all(m["cap_hours"] == 0 for _, m in rows)
-    pos = [s for s in spreads if s > 0]
+    if all(m["cap_hours"] == 0 for _, m in rows):
+        return "фізичного перетину не було в жодному напрямку (#DIV/0!) — торгівля неможлива"
+    # спред — лише в години з фізичним перетином
+    pos = [m["spread"] for _, m in rows if m["spread"] is not None and m["spread"] > 0]
     if pos:
         rng = f"{fmt(min(pos), 0)}–{fmt(max(pos), 0)} €" if len(pos) > 1 else f"{fmt(pos[0], 0)} €"
         who = "сусіди дорожчі" if direction == "exp" else "Україна дорожча"
-        if no_cap:
-            return f"{who} на {rng}, але потужності на перетинах немає"
         return f"{who} на {rng}, але після оплати перетину маржа ≤ 0"
-    if no_cap:
-        return "невигідний, потужності на перетинах немає"
     return "невигідний — ціна в Україні " + ("нижча" if direction == "imp" else "вища") + " за сусідів"

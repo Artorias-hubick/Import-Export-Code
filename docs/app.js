@@ -84,7 +84,30 @@
   const unit = () => state.cur === "EUR" ? "EUR/МВт·год" : "грн/МВт·год";
   const money = () => state.cur === "EUR" ? "€" : "грн";
   const datesIn = (a, b) => allDates.filter(d => d >= a && d <= b);
-  const spread = (z, d, h) => { const a = price(z, d, h), b = price("UA", d, h); return a == null || b == null ? null : a - b; };
+  /**
+   * Спред напрямку: exp — продаж у сусіда z, купівля в UA; imp — продаж в UA, купівля в z.
+   * Лише в години з фізичним перетином: у таблиці перетинів число (0 — перетин був, ціна 0);
+   * #DIV/0! (null) — перетину не було, спред некоректний → null.
+   */
+  function dirSpread(dir, z, d, h) {
+    const [buy, sell] = dir === "exp" ? ["UA", z] : [z, "UA"];
+    const c = cross(`${buy}-${sell}`, d, h), b = price(buy, d, h), s = price(sell, d, h);
+    return c == null || b == null || s == null ? null : s - b;
+  }
+  /** Маржа після оплати перетину; null — немає фізичного перетину або цін. */
+  function dirMargin(dir, z, d, h) {
+    const sp = dirSpread(dir, z, d, h);
+    return sp == null ? null : sp - cross(dir === "exp" ? `UA-${z}` : `${z}-UA`, d, h);
+  }
+  const DIR_NAME = { exp: "Експорт UA →", imp: "Імпорт → UA" };
+  const dirLabel = (dir, z) => dir === "exp" ? `UA → ${z}` : `${z} → UA`;
+  /** Клітинка спреду: «—» без фізичного перетину, зелена рамка — вигідна година (маржа > 0). */
+  function spreadCell(dir, z, v, m) {
+    if (v == null) return `<td class="nocross" title="Фізичного перетину не було (#DIV/0!)">—</td>`;
+    const win = m != null && m > 0;
+    return `<td class="${v > 0 ? "up" : v < 0 ? "down" : ""}${win ? " win" : ""}" title="${dirLabel(dir, z)}: спред ${(v > 0 ? "+" : "") + fmt(v, 2)}` +
+      `${m == null ? "" : ", маржа після перетину " + (m > 0 ? "+" : "") + fmt(m, 2)}">${v > 0 ? "+" : ""}${fmt(v, 1)}</td>`;
+  }
 
   function bucketOf(d, h, single) {
     if (state.agg === "hour") return single ? String(h + 1) : `${dm(d)} ${String(h + 1).padStart(2, "0")}`;
@@ -195,6 +218,8 @@
     segmented("heatZone", NEIGH.map(z => [z.id, z.id]), v => v === state.heatZone, v => { state.heatZone = v; render(); }),
     segmented("crossDir", [["imp", "Імпорт → UA"], ["exp", "Експорт UA →"]], v => v === state.crossDir,
       v => { state.crossDir = v; render(); }),
+    segmented("spreadDir", [["exp", "Експорт UA →"], ["imp", "Імпорт → UA"]], v => v === state.crossDir,
+      v => { state.crossDir = v; render(); }),
   ];
   ZONES.forEach(z => {
     const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.dataset.z = z.id;
@@ -303,21 +328,34 @@
     const zs = ZONES.filter(z => state.zones.has(z.id)), ns = zs.filter(z => z.id !== "UA"), hasUA = state.zones.has("UA");
     drawChart("cDay", HOUR_LABELS, zs.map(z => ({ label: z.name, c: z.c, data: HOURS.map(h => price(z.id, d, h)) })),
       { allTicks: true, xTitle: "Година (CET)", titlePrefix: "Година" });
-    const head = `<tr><th>Година</th>${zs.map(z => `<th>${z.name}</th>`).join("")}` +
-      (hasUA ? ns.map(z => `<th>${z.id} − UA</th>`).join("") : "") + "</tr>";
-    const body = HOURS.map(h => {
-      const spr = hasUA ? ns.map(z => colored(spread(z.id, d, h))).join("") : "";
-      return `<tr class="${PEAK(h) ? "peak" : ""}"><td>${h + 1}</td>${zs.map(z => `<td>${fmt(price(z.id, d, h), 2)}</td>`).join("")}${spr}</tr>`;
-    }).join("");
+    const dirs = hasUA && ns.length ? ["exp", "imp"] : [];
+    const group = dirs.map(dir => `<th colspan="${ns.length}" class="grp ${dir}">${dir === "exp" ? "ЕКСПОРТ UA → сусід" : "ІМПОРТ сусід → UA"}</th>`).join("");
+    const head = `<tr><th rowspan="${dirs.length ? 2 : 1}">Година</th><th colspan="${zs.length}" class="grp">Ціна РДН</th>${group}</tr>` +
+      (dirs.length ? `<tr>${zs.map(z => `<th>${z.id}</th>`).join("")}${dirs.map(dir => ns.map((z, i) =>
+        `<th class="${i === 0 ? "sep" : ""}">${z.id}</th>`).join("")).join("")}</tr>` : "");
+    const spreads = h => dirs.map(dir => ns.map(z => spreadCell(dir, z.id, dirSpread(dir, z.id, d, h), dirMargin(dir, z.id, d, h)))
+      .join("")).join("");
+    const body = HOURS.map(h => `<tr class="${PEAK(h) ? "peak" : ""}"><td>${h + 1}</td>` +
+      `${zs.map(z => `<td>${fmt(price(z.id, d, h), 2)}</td>`).join("")}${spreads(h)}</tr>`).join("");
+    const avgSpread = (dir, z, sel) => mean(HOURS.filter(sel).map(h => dirSpread(dir, z, d, h)).filter(v => v != null));
     const total = (label, sel) => `<tr class="total"><td>${label}</td>${zs.map(z => `<td>${fmt(dayAvg(z.id, d, sel), 2)}</td>`).join("")}` +
-      (hasUA ? ns.map(z => colored(mean(HOURS.filter(sel).map(h => spread(z.id, d, h)).filter(v => v != null)))).join("") : "") + "</tr>";
-    $("tDay").innerHTML = `<thead>${head}</thead><tbody>${body}${total("Base", () => true)}${total("Peak 9–20", PEAK)}</tbody>`;
+      dirs.map(dir => ns.map(z => { const v = avgSpread(dir, z.id, sel); return v == null ? `<td class="nocross">—</td>` : colored(v, 1); }).join("")).join("") + "</tr>";
+    const wins = dirs.length ? `<tr class="total"><td>Вигідних год</td>${zs.map(() => "<td></td>").join("")}` +
+      dirs.map(dir => ns.map(z => { const n = HOURS.filter(h => (dirMargin(dir, z.id, d, h) ?? 0) > 0).length;
+        return `<td class="${n ? "up" : ""}">${n}</td>`; }).join("")).join("") + "</tr>" : "";
+    $("tDay").innerHTML = `<thead>${head}</thead><tbody>${body}${total("Base", () => true)}${total("Peak 9–20", PEAK)}${wins}</tbody>`;
+    // вертикальні розділювачі між блоками «Ціна / Експорт / Імпорт»
+    $("tDay").querySelectorAll("tbody tr").forEach(tr => {
+      [1 + zs.length, 1 + zs.length + ns.length].forEach(i => tr.children[i] && tr.children[i].classList.add("sep"));
+    });
   }
 
   // ---------- Спреди й перетини
   function renderHeat(dates) {
-    const z = state.heatZone;
-    const ds = dates.filter(d => HOURS.some(h => spread(z, d, h) != null)).slice(-HEAT_DAYS).reverse();
+    const z = state.heatZone, dir = state.crossDir;
+    const spread = (zz, d, h) => dirSpread(dir, zz, d, h);
+    const hasPrices = d => HOURS.some(h => price(z, d, h) != null && price("UA", d, h) != null);
+    const ds = dates.filter(hasPrices).slice(-HEAT_DAYS).reverse();
     // шкала за 95-м перцентилем модуля, щоб поодинокі викиди не «вибілювали» решту клітинок
     const abs = ds.flatMap(d => HOURS.map(h => spread(z, d, h))).filter(v => v != null).map(Math.abs).sort((a, b) => a - b);
     const lim = abs.length ? abs[Math.floor((abs.length - 1) * .95)] || 1 : 1;
@@ -326,14 +364,19 @@
     $("heatMin").textContent = fmt(-lim, 0); $("heatMax").textContent = "+" + fmt(lim, 0);
     $("tHeat").innerHTML = `<thead><tr><th>Доба</th>${HOUR_LABELS.map(l => `<th>${l}</th>`).join("")}</tr></thead><tbody>` +
       ds.map(d => `<tr><td>${dm(d)}</td>${HOURS.map(h => {
-        const v = spread(z, d, h);
-        return `<td class="cell${v != null && Math.abs(v) > lim * .55 ? " strong" : ""}" style="background:${color(v)}" title="${dm(d)}, година ${h + 1}: ${v == null ? "немає даних" : (v > 0 ? "+" : "") + fmt(v, 2) + " " + unit()}">${v == null ? "" : fmt(v, 0)}</td>`;
+        const v = spread(z, d, h), m = dirMargin(dir, z, d, h);
+        if (v == null) return `<td class="cell nocross" title="${dm(d)}, година ${h + 1}: фізичного перетину не було (#DIV/0!)">×</td>`;
+        return `<td class="cell${Math.abs(v) > lim * .55 ? " strong" : ""}${m > 0 ? " win" : ""}" style="background:${color(v)}" ` +
+          `title="${dm(d)}, година ${h + 1}, ${dirLabel(dir, z)}: спред ${(v > 0 ? "+" : "") + fmt(v, 2)}, маржа після перетину ${(m > 0 ? "+" : "") + fmt(m, 2)} ${unit()}">${fmt(v, 0)}</td>`;
       }).join("")}</tr>`).join("") + "</tbody>";
   }
 
   function renderSpread(dates, labels, hourOpts, ns) {
-    drawChart("cSpread", labels, ns.map(z => ({ label: `${z.id} − UA`, c: z.c,
-      data: series((d, h) => spread(z.id, d, h), dates).values })), { ...hourOpts, zeroLine: true });
+    const dir = state.crossDir;
+    $("spreadSub").textContent = (dir === "exp" ? "Ціна сусіда − ціна України" : "Ціна України − ціна сусіда") +
+      " · лише години з фізичним перетином (#DIV/0! у таблиці перетинів не враховується)";
+    drawChart("cSpread", labels, ns.map(z => ({ label: dirLabel(dir, z.id), c: z.c,
+      data: series((d, h) => dirSpread(dir, z.id, d, h), dates).values })), { ...hourOpts, zeroLine: true });
     renderHeat(dates);
     const exp = state.crossDir === "exp";
     const sets = ns.map(z => ({ label: exp ? `UA → ${z.id}` : `${z.id} → UA`, c: z.c,

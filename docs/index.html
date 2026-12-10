@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..24,400,0,0&display=block">
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="stylesheet" href="styles.css?v=9">
 <script>
   // тема до першого малювання, щоб не блимало (за замовчуванням — темна KEGEN)
   try { const t = localStorage.getItem("hub-theme-v2"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -91,7 +91,7 @@
   <section class="panel" id="tab-day" role="tabpanel" aria-label="Погодинно за добу" hidden>
     <div class="card">
       <div class="card-head">
-        <div><h2><span class="dot"></span>Погодинні ціни РДН і спред до України</h2><div class="sub">Години CET · порожньо: ціни ще не опубліковані · жирним — пікові години</div></div>
+        <div><h2><span class="dot"></span>Погодинні ціни РДН і спред по напрямках</h2><div class="sub">Години CET · спред — лише години з фізичним перетином («—» = #DIV/0!, перетину не було) · зелене тло — вигідна година (маржа після перетину &gt; 0)</div></div>
         <div class="stepper">
           <button class="icon-btn" id="dayPrev" aria-label="Попередня доба"><span class="ms">chevron_left</span></button>
           <input type="date" id="day" aria-label="Доба">
@@ -106,13 +106,16 @@
   <!-- ===== Спреди й перетини ===== -->
   <section class="panel" id="tab-spread" role="tabpanel" aria-label="Спреди й перетини" hidden>
     <div class="card">
-      <h2><span class="dot"></span>Спред: сусід − Україна</h2><div class="sub">Додатне значення: у сусіда дорожче — вигідний експорт; від'ємне — імпорт</div>
+      <div class="card-head">
+        <div><h2><span class="dot"></span>Спред по напрямку</h2><div class="sub" id="spreadSub"></div></div>
+        <div class="segmented" id="spreadDir"></div>
+      </div>
       <div class="chart"><canvas id="cSpread"></canvas></div>
     </div>
     <div class="card">
       <div class="card-head">
         <div><h2><span class="dot" style="background:var(--mint)"></span>Теплова карта спреду (доба × година)</h2>
-          <div class="sub">Ціна сусіда − ціна України, останні до 31 діб обраного періоду · значення в клітинках</div></div>
+          <div class="sub">Напрямок — як у перемикачі вище · останні до 31 діб · «×» — фізичного перетину не було (#DIV/0!) · рамка — вигідна година (маржа після перетину &gt; 0)</div></div>
         <div class="field"><div class="segmented" id="heatZone"></div>
           <span class="legend-scale"><span id="heatMin">—</span><span class="bar"></span><span id="heatMax">—</span></span></div>
       </div>
@@ -200,7 +203,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
 <script>document.write('<script src="data.js?v=' + Date.now() + '"><\/script>');</script>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=9"></script>
 <script src="calc.js?v=6"></script>
 <script src="update.js?v=2"></script>
 </body>
