@@ -146,6 +146,22 @@ def _wait_table_for(page, day: dt.date) -> bool:
         return False
 
 
+OPEN_ATTEMPTS = 3  # сайт іноді зависає на заставці «Укренерго» — тоді перезавантажуємо сторінку
+
+
+def _open_results(page) -> None:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    for attempt in range(1, OPEN_ATTEMPTS + 1):
+        try:
+            page.goto(START_URL, wait_until="domcontentloaded")
+            page.wait_for_selector("#xlsxExportBtn", timeout=AUTO_WAIT_MS * 2)
+            return
+        except PlaywrightTimeout:
+            if attempt == OPEN_ATTEMPTS:
+                raise
+            print(f"eap-office не завантажився (спроба {attempt}/{OPEN_ATTEMPTS}) — перезавантажую сторінку", flush=True)
+
+
 def auto(date_from: dt.date, date_to: dt.date) -> None:
     """Без кліків: для кожної дати й кожного напряму натискає «Експорт в Excel» і зберігає файл."""
     from playwright.sync_api import sync_playwright
@@ -155,8 +171,7 @@ def auto(date_from: dt.date, date_to: dt.date) -> None:
         ctx = p.chromium.launch_persistent_context(PROFILE, channel="chrome", headless=False,
                                                    accept_downloads=True, locale="uk-UA")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(START_URL, wait_until="domcontentloaded")
-        page.wait_for_selector("#xlsxExportBtn", timeout=AUTO_WAIT_MS * 2)
+        _open_results(page)
         day = date_to
         while day >= date_from:
             if not _go_to_date(page, day):
