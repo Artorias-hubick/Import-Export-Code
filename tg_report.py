@@ -26,6 +26,7 @@ import sys
 import requests
 
 import report_data as rd
+import tg_short
 import site_data
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,33 +48,6 @@ def load_env() -> dict:
                         env[k.strip()] = v.strip().strip('"')
     env.update({k: v for k, v in os.environ.items() if k in ("TELEGRAM_TOKEN", "REPORT_CHAT_ID", "REPORT_THREAD_ID", "SITE_URL")})
     return env
-
-
-# ---------- коротке повідомлення
-
-def _delta(p) -> str:
-    return "—" if p is None else f"{'▲' if p > 0 else '▼' if p < 0 else ''}{abs(p):.0f}%"
-
-
-def build_text(rep: dict, mtd: dict | None = None) -> str:
-    """Стисле повідомлення: таблиця цін, висновок щодо експорту/імпорту, місяць до дати."""
-    per, zones, prev = rep["period"], rep["zones"], rep["prev"]
-    rows = [f"{'':3}{'Base':>7}{'Peak':>7}{'д/д' if per.kind == 'day' else 'Δ':>7}"]
-    for z in rd.ZONES:
-        s = zones[z]
-        rows.append(f"{z:3}{rd.fmt(s['base']):>7}{rd.fmt(s['peak']):>7}{_delta(rd.pct(s['base'], prev[z]['base'])):>7}")
-    ua = zones["UA"]["base"]
-    lines = [f"📊 <b>РДН · {per.title}</b>", "<i>EUR/МВт·год · peak — години 9–20 CET</i>",
-             "<pre>" + "\n".join(rows) + "</pre>"]
-    if ua is not None and rep["fx"]:
-        lines.append(f"🇺🇦 UA: <b>{rd.fmt(ua * rep['fx'], 0)} грн</b> · курс EUR {rd.fmt(rep['fx'], 2)}")
-    lines += ["", f"↗️ <b>Експорт UA → ЄС</b>: {rd.direction_summary(rep['arb'], 'exp')}",
-              f"↙️ <b>Імпорт → UA</b>: {rd.direction_summary(rep['arb'], 'imp')}"]
-    if mtd:
-        m, pm = mtd["zones"]["UA"]["base"], mtd["prev"]["UA"]["base"]
-        lines.append(f"📅 UA з початку місяця: <b>{rd.fmt(m)} €</b> ({_delta(rd.pct(m, pm))} до того ж періоду мин. місяця)")
-    lines.append("\n📎 Детальний звіт — у PDF нижче.")
-    return "\n".join(lines)
 
 
 # ---------- надсилання
@@ -103,7 +77,7 @@ def make(kind: str, ref: str | None, data: dict | None = None) -> tuple[str, str
     mtd = None
     if kind == "day":
         mtd = rd.build_report(p, rd.make_period("month", f"{period.start:%Y-%m}", period.start.isoformat()))
-    return build_text(rep, mtd), report_pdf.render(p, rep), period
+    return tg_short.build(rep, p, mtd), report_pdf.render(p, rep), period
 
 
 def send(day: dt.date | None = None, dry_run: bool = False, kind: str = "day", ref: str | None = None,

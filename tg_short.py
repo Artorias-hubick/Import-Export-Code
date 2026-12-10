@@ -4,7 +4,7 @@
   A — «списком»: ціни, далі окремо Експорт і Імпорт, у кожному — спред, перетин і вигідні години;
   B — «таблицями»: моноширинні таблиці Експорт / Імпорт (усе по напрямку в одному рядку);
   C — «по країнах»: картка на кожного сусіда, в ній рядок експорту і рядок імпорту.
-Зміни цін: 🟢 — зростання, 🔴 — падіння, ⚪ — без змін.
+Зміни цін: 🔼 — зростання, 🔻 — падіння, ▫️ — без змін.
 """
 from __future__ import annotations
 
@@ -14,15 +14,16 @@ import report_data as rd
 
 FLAGS = {"UA": "🇺🇦", "SK": "🇸🇰", "PL": "🇵🇱", "HU": "🇭🇺", "RO": "🇷🇴", "MD": "🇲🇩"}
 AVG_DAYS = 7
+UP, DOWN = "🔼", "🔻"
 FLAT_PCT = 0.05  # |зміна| менше — «без змін»
 STYLES = ("A", "B", "C")
 
 
 def chg(pct: float | None) -> str:
-    """🟢 +6,9% / 🔴 −7,0% / ⚪ 0,0%."""
+    """🔼 +6,9% / 🔻 −7,0% / ▫️ 0,0%."""
     if pct is None:
         return "—"
-    mark = "⚪" if abs(pct) < FLAT_PCT else ("🟢" if pct > 0 else "🔴")
+    mark = "▫️" if abs(pct) < FLAT_PCT else (UP if pct > 0 else DOWN)
     return f"{mark} {rd.fmt(pct, 1, sign=True)}%"
 
 
@@ -34,7 +35,12 @@ def _week_avg(p: rd.Prices, zone: str, day: dt.date) -> float | None:
 def _cross(m: dict) -> str:
     """Перетин: середня ціна аукціону · годин з потужністю."""
     price = "немає потужності" if not m["cap_hours"] else f"{rd.fmt(m['cross_avg'], 2)} €"
-    return f"{price} · {m['cap_hours']}/{m['hours'] or 24} год"
+    return f"{price} · {_cap(m)}"
+
+
+def _cap(m: dict) -> str:
+    """Годин з потужністю / усього годин з цінами (доба — 24, місяць — ~720)."""
+    return f"{m['cap_hours']}/{m['hours'] or 24} год"
 
 
 def _profit(m: dict) -> str:
@@ -44,18 +50,25 @@ def _profit(m: dict) -> str:
 
 
 def _header(rep: dict) -> list[str]:
-    return [f"📊 <b>Ціни РДН і перетини на {rep['period'].title}</b>",
+    per = rep["period"]
+    title = f"на {per.title}" if per.kind == "day" else f"за {per.title}"
+    return [f"📊 <b>Ціни РДН і перетини {title}</b>",
             "<i>EUR/МВт·год · base / peak (9–20 CET)</i>"]
 
 
 def _prices(rep: dict, p: rd.Prices) -> list[str]:
-    day = rep["period"].start
-    lines = ["", "<b>💶 Ціни РДН</b>  <i>base / peak · до вчора · до сер. 7 дн</i>"]
+    per = rep["period"]
+    is_day = per.kind == "day"
+    cols = "до вчора · до сер. 7 дн" if is_day else "до попереднього такого ж періоду"
+    lines = ["", f"<b>💶 Ціни РДН</b>  <i>base / peak · {cols}</i>"]
     for z in rd.ZONES:
         s = rep["zones"][z]
         uah = f" ({rd.fmt(s['base'] * rep['fx'], 0)} грн)" if z == "UA" and s["base"] and rep["fx"] else ""
-        lines.append(f"{FLAGS[z]} {z}: <b>{rd.fmt(s['base'])}</b> / {rd.fmt(s['peak'])}{uah} · "
-                     f"{chg(rd.pct(s['base'], rep['prev'][z]['base']))} · {chg(rd.pct(s['base'], _week_avg(p, z, day)))}")
+        line = (f"{FLAGS[z]} {z}: <b>{rd.fmt(s['base'])}</b> / {rd.fmt(s['peak'])}{uah} · "
+                f"{chg(rd.pct(s['base'], rep['prev'][z]['base']))}")
+        if is_day:
+            line += f" · {chg(rd.pct(s['base'], _week_avg(p, z, per.start)))}"
+        lines.append(line)
     return lines
 
 
@@ -87,14 +100,15 @@ def _style_a(rep: dict) -> list[str]:
 def _style_b(rep: dict) -> list[str]:
     out = []
     for direction, title, arrow in (("exp", "📤 ЕКСПОРТ  UA → сусід", "UA→{z}"), ("imp", "📥 ІМПОРТ  сусід → UA", "{z}→UA")):
-        rows = [f"{'':7}{'Спред':>8}{'Перетин':>9}{'Потужн':>8}{'Вигідно':>8}"]
+        rows = [f"{'':7}{'Спред':>8}{'Перетин':>9}{'Потужність':>14}{'Вигідно':>10}"]
         for z in rd.NEIGHBOURS:
             m = rep["arb"][z][direction]
             cross = rd.fmt(m["cross_avg"], 2) if m["cap_hours"] else "—"
             rows.append(f"{arrow.format(z=z):7}{rd.fmt(m['spread'], 1, sign=True):>8}{cross:>9}"
-                        f"{str(m['cap_hours']) + '/24':>8}{str(m['plus_hours']) + ' год':>8}")
+                        f"{_cap(m):>14}{str(m['plus_hours']) + ' год':>10}")
         out += ["", f"<b>{title}</b>", "<pre>" + "\n".join(rows) + "</pre>"]
-    out.append("<i>Спред — продаж мінус купівля, €; Перетин — сер. ціна аукціону, €; Потужн — години з потужністю</i>")
+    out.append("<i>Спред — продаж мінус купівля, €; Перетин — сер. ціна аукціону, €; "
+               "Потужність — годин із доступною потужністю; Вигідно — годин з маржею > 0 після оплати перетину</i>")
     return out
 
 
@@ -113,6 +127,9 @@ def _style_c(rep: dict) -> list[str]:
 BODY = {"A": _style_a, "B": _style_b, "C": _style_c}
 
 
-def build(rep: dict, p: rd.Prices, mtd: dict | None = None, style: str = "A") -> str:
+DEFAULT_STYLE = "B"  # обрано 10.12.2026
+
+
+def build(rep: dict, p: rd.Prices, mtd: dict | None = None, style: str = DEFAULT_STYLE) -> str:
     lines = _header(rep) + _prices(rep, p) + BODY[style](rep) + _footer(rep, mtd)
     return "\n".join(lines)
